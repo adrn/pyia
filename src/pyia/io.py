@@ -39,7 +39,7 @@ def region_names(source_id: npt.ArrayLike) -> list[str]:
     for level in range(2, 7):
         for pix in np.unique(sid >> (59 - 2 * level)).tolist():
             rest = np.base_repr(pix & (4**level - 1), 4).zfill(level)
-            names.add(f"{pix >> (2 * level):x}{rest}")
+            names.add(f"{pix >> (2 * level):X}{rest}")
     return sorted(names)
 
 

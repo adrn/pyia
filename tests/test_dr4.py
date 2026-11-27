@@ -81,6 +81,8 @@ def test_region_names():
     names = region_names([156 << 51])
     assert {"021", "0213", "02130"} <= set(names)
     assert all(3 <= len(n) <= 7 for n in names)
+    # Level-0 tiles 10 and 11 use uppercase hex, as in the DR4 directory names
+    assert "A00" in region_names([10 << 59])
 
 
 def test_read_gaia_source(dr4):
