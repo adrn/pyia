@@ -110,6 +110,12 @@ def test_read_by_source_id(dr4):
     assert set(tbl["source_id"]) == set(subset)
     assert len(tbl) == 4 * len(subset)
     assert tbl["g_obs_time"].mask.sum() == len(subset)  # nulls are masked
+    assert all(len(r) == 3 for r in tbl["region"])  # partitions parsed from file list
+
+    # Relative paths and sources with no data in the table
+    rel = (root / "EpochPhotometry").relative_to(pathlib.Path.cwd(), walk_up=True)
+    assert len(read_parquet(rel, source_id=subset)) == 4 * len(subset)
+    assert len(read_parquet(rel, source_id=[156 << 51])) == 0
 
 
 def test_timeseries(dr4):

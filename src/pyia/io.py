@@ -120,22 +120,40 @@ def read_parquet(
         the regions that can contain these sources are read.
     """
     path = pathlib.Path(path)
-    partitioning = _REGION_PARTITIONING if path.is_dir() else None
-    dset = ds.dataset(path, format="parquet", partitioning=partitioning)
+    sid = (
+        None if source_id is None else np.unique(np.asarray(source_id, dtype=np.int64))
+    )
+
+    source: Any = path
+    base = path / "data" if (path / "data").is_dir() else path
+    if sid is not None and path.is_dir():
+        # Listing every file of a big table is slow, so only list the region
+        # directories that can contain these sources
+        files = [
+            str(f)
+            for r in region_names(sid)
+            for f in (base / f"region={r}").rglob("*.parquet")
+        ]
+        source = files or path  # not region-partitioned: fall back to the whole dir
+
+    # ponytail: a region filter passed in `filters` still lists the whole table; pass
+    # a region directory as `path` to load one region quickly.
+    dset = ds.dataset(
+        source,
+        format="parquet",
+        partitioning=_REGION_PARTITIONING if path.is_dir() else None,
+        partition_base_dir=str(base) if isinstance(source, list) else None,
+    )
 
     if isinstance(filters, list):
         filters = pq.filters_to_expression(filters)
 
-    if source_id is not None:
-        sid = np.unique(np.asarray(source_id, dtype=np.int64))
+    if sid is not None:
         sel = ds.field("source_id").isin(sid)
         if "region" in dset.schema.names:
             sel &= ds.field("region").isin(region_names(sid))
         filters = sel if filters is None else filters & sel
 
-    # ponytail: dataset discovery lists every file under the table directory; if that
-    # is slow on a cluster file system, build a union dataset of only the matching
-    # region=... directories instead.
     tbl = _to_astropy(dset.to_table(columns=columns, filter=filters))
 
     if "region" in tbl.colnames and np.all(getattr(tbl["region"], "mask", False)):
