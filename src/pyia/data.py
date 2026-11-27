@@ -11,12 +11,15 @@ import astropy.coordinates as coord
 import astropy.units as u
 import numpy as np
 import numpy.typing as npt
+from astropy.nddata import StdDevUncertainty
 from astropy.table import Column, Table
 from astropy.time import Time
+from astropy.timeseries import TimeSeries
 
 from pyia.extinction import get_ext_dr2_Babusiaux
+from pyia.io import read_parquet
 
-__all__ = ["GaiaData"]
+__all__ = ["RVS_WAVELENGTH", "GaiaData", "gaia_time"]
 
 length = u.get_physical_type("length")
 angle = u.get_physical_type("angle")
@@ -82,8 +85,19 @@ REF_EPOCH = {
     "DR2": Time(2015.5, format="jyear"),
     "EDR3": Time(2016.0, format="jyear"),
     "DR3": Time(2016.0, format="jyear"),
+    "DR4": Time(2017.5, format="jyear"),
 }
-LATEST_RELEASE = "DR3"
+LATEST_RELEASE = "DR4"
+
+# DR4 RVS spectra (mean and epoch) are sampled on this fixed wavelength grid
+RVS_WAVELENGTH = (846.0 + 0.025 * np.arange(961)) * u.nm
+
+
+def gaia_time(t: npt.ArrayLike) -> Time:
+    """Convert Gaia epoch times (BJD in TCB - 2455197.5 days, e.g., ``g_obs_time`` or
+    ``obs_time_rv``) to an astropy :class:`~astropy.time.Time`."""
+    return Time(2455197.5, np.asarray(t, dtype=float), format="jd", scale="tcb")
+
 
 # Mapping from key = dtype chars to value = fill value
 # https://numpy.org/doc/stable/reference/arrays.dtypes.html
@@ -93,14 +107,16 @@ _fill_values = {"i": -1, "u": 0, "f": np.nan, "d": np.nan, "U": "", "S": ""}
 class GaiaData:
     """The main class for loading and interacting with data from the Gaia mission. This
     should work with Gaia catalog data from any data release, i.e., DR1 gaia_source or
-    TGAS, or DR2, EDR3, DR3 gaia_source tables.
+    TGAS, or DR2, EDR3, DR3, DR4 gaia_source tables.
 
     Parameters
     ----------
     data
         The input Gaia data set, either as a pre-loaded table, data frame, or dictionary
         of columns, or a filename to load. The filename can point to any file format
-        that can be read by :class:`astropy.table.Table`.
+        that can be read by :class:`astropy.table.Table`, or to a parquet file or
+        directory of parquet files (e.g., a Gaia DR4 table directory), which is read
+        with :func:`pyia.io.read_parquet`.
     distance_colname
         The name of the column to use for distance. Defaults to ``parallax``. This is
         useful if you use a non-Gaia column for distance.
@@ -121,7 +137,8 @@ class GaiaData:
         The Astropy unit of the radial velocity column. Defaults to ``u.km/u.s``.
     **kwargs
         Any additional keyword arguments are passed to :class:`astropy.table.Table`
-        ``read()``.
+        ``read()``, or to :func:`pyia.io.read_parquet` for parquet input (e.g.,
+        ``columns=`` and ``filters=``).
     """
 
     def __init__(
@@ -137,9 +154,13 @@ class GaiaData:
     ) -> None:
         if not isinstance(data, Table):
             if isinstance(data, (str, pathlib.Path)):
-                if any("fits" in x for x in pathlib.Path(data).suffixes):
-                    kwargs.setdefault("unit_parse_strict", "silent")
-                data = Table.read(data, **kwargs)
+                path = pathlib.Path(data)
+                if path.is_dir() or path.suffix == ".parquet":
+                    data = read_parquet(path, **kwargs)
+                else:
+                    if any("fits" in x for x in path.suffixes):
+                        kwargs.setdefault("unit_parse_strict", "silent")
+                    data = Table.read(path, **kwargs)
 
             else:
                 # the dict-like object might have Quantity's, so we want to
@@ -313,6 +334,7 @@ class GaiaData:
                 "edr3": "gaiaedr3.dr2_neighbourhood",
                 "dr3": "gaiadr3.dr2_neighbourhood",
             },
+            "dr3": {"dr4": "gaiadr4.dr3_neighbourhood"},
         }
         source_id_prefixes = {"edr3": "dr3"}
 
@@ -337,14 +359,17 @@ class GaiaData:
             msg = f"Failed to find join table for {source_id_dr} to {data_dr}"
             raise KeyError(msg) from err
 
-        source_id_pref = source_id_prefixes.get(source_id_dr, source_id_dr)
-        data_pref = source_id_prefixes.get(data_dr, data_dr)
+        def join_col(dr: str) -> str:
+            # gaiadr4.dr3_neighbourhood names its DR4 column just "source_id"
+            if dr == "dr4":
+                return "source_id"
+            return f"{source_id_prefixes.get(dr, dr)}_source_id"
 
         query_str = f"""
             SELECT * FROM gaia{data_dr}.gaia_source AS gaia
             JOIN {join_table} AS old_gaia
-                ON gaia.source_id = old_gaia.{data_pref}_source_id
-            WHERE old_gaia.{source_id_pref}_source_id = {source_id}
+                ON gaia.source_id = old_gaia.{join_col(data_dr)}
+            WHERE old_gaia.{join_col(source_id_dr)} = {source_id}
         """
         return cls.from_query(query_str, **kwargs)
 
@@ -945,3 +970,89 @@ class GaiaData:
                 mask &= (self[k] >= x1) & (self[k] < x2)
 
         return self[mask]
+
+    ##########################################################################
+    # Epoch data and spectra
+    #
+    def _read_matched(self, data: Table | str | pathlib.Path, **kwargs: Any) -> Table:
+        """Rows of a source_id-keyed table that match the sources in this object."""
+        source_id = np.asarray(self.source_id)
+        if not isinstance(data, Table):
+            data = read_parquet(data, source_id=source_id, **kwargs)
+        return data[np.isin(data["source_id"], source_id)]
+
+    def get_timeseries(
+        self,
+        data: Table | str | pathlib.Path,
+        time_colname: str = "g_obs_time",
+        **kwargs: Any,
+    ) -> dict[int, TimeSeries]:
+        """Get per-source time series from an epoch table, e.g., DR4 epoch photometry
+        or epoch radial velocities.
+
+        Parameters
+        ----------
+        data
+            A loaded table, or the path to a parquet file or (DR4) table directory.
+            Only rows for the sources in this object are used.
+        time_colname
+            The time column, in Gaia's convention of BJD in TCB - 2455197.5 days. For
+            epoch radial velocities, use ``"obs_time_rv"``.
+        **kwargs
+            Passed to :func:`pyia.io.read_parquet` when ``data`` is a path.
+
+        Returns
+        -------
+        dict
+            Keys are source IDs and values are :class:`~astropy.timeseries.TimeSeries`
+            objects sorted by time.
+        """
+        tbl = self._read_matched(data, **kwargs)
+        tbl = tbl[np.isfinite(np.asarray(tbl[time_colname], dtype=float))]
+
+        out = {}
+        for group in tbl.group_by("source_id").groups:
+            ts = TimeSeries(time=gaia_time(group[time_colname]), data=group)
+            ts.sort("time")
+            out[int(group["source_id"][0])] = ts
+        return out
+
+    def get_rvs_spectra(self, data: Table | str | pathlib.Path, **kwargs: Any) -> Any:
+        """Get RVS spectra (mean or epoch) for the sources in this object.
+
+        This requires the `specutils <https://specutils.readthedocs.io>`_ package.
+
+        Parameters
+        ----------
+        data
+            A loaded table, or the path to a parquet file or (DR4) table directory,
+            with ``flux`` and ``flux_error`` array columns sampled on
+            ``RVS_WAVELENGTH`` (e.g., DR4 ``rvs_mean_spectrum``).
+        **kwargs
+            Passed to :func:`pyia.io.read_parquet` when ``data`` is a path.
+
+        Returns
+        -------
+        :class:`specutils.Spectrum`
+            One spectrum per row of the input table. The other (non-flux) columns
+            of each row are in ``meta["table"]``.
+        """
+        try:
+            from specutils import Spectrum
+        except ImportError as err:
+            msg = (
+                "Failed to import specutils. To use get_rvs_spectra(), you must first "
+                "install specutils, e.g., with pip: \n\tpip install specutils"
+            )
+            raise ImportError(msg) from err
+
+        tbl = self._read_matched(data, **kwargs)
+        flux = np.asarray(tbl["flux"], dtype=float)
+        flux_err = np.asarray(tbl["flux_error"], dtype=float)
+        tbl.remove_columns(["flux", "flux_error"])
+        return Spectrum(
+            flux=flux * u.one,
+            spectral_axis=RVS_WAVELENGTH,
+            uncertainty=StdDevUncertainty(flux_err),
+            meta={"table": tbl},
+        )

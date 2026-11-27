@@ -75,6 +75,41 @@ The file can be in any format readable by Astropy, including FITS, HDF5, ASCII, 
 etc.
 
 
+From *Gaia* DR4 parquet tables
+------------------------------
+
+*Gaia* DR4 tables can also be distributed as directories of Hive-partitioned parquet
+files (``<Table>/data/region=<cell>/sector_<...>/*.parquet``). Pass the table directory
+(or a single parquet file) to :class:`~pyia.GaiaData`. Use ``columns`` and ``filters``
+(see :func:`pyia.read_parquet`) to avoid loading the full table, e.g., to keep only
+sources with reliable astrometry in one region::
+
+    >>> g = pyia.GaiaData(
+    ...     "path/to/GaiaSource",
+    ...     filters=[("region", "==", "021"), ("unreliable_astrometry", "==", False)],
+    ... )  # doctest: +SKIP
+
+Note that rows that came from non-single-star solutions can have a null
+``unreliable_astrometry`` flag, and comparisons in ``filters`` exclude nulls.
+
+All of the large DR4 tables share the same ``region`` partitions, which are HEALPix
+tiles that can be computed from ``source_id``. Epoch data and spectra for the sources in
+a :class:`~pyia.GaiaData` instance can therefore be loaded by reading only the regions
+that contain those sources. Time series (e.g., epoch photometry or epoch radial
+velocities) are returned as a dictionary of :class:`~astropy.timeseries.TimeSeries`
+objects keyed by ``source_id``, and RVS spectra as a
+`specutils <https://specutils.readthedocs.io>`_ ``Spectrum``::
+
+    >>> lcs = g[:10].get_timeseries("path/to/Photometry/EpochPhotometry")  # doctest: +SKIP
+    >>> rvs = g[:10].get_timeseries(
+    ...     "path/to/Spectroscopy/RvsEpochParametersSingle", time_colname="obs_time_rv"
+    ... )  # doctest: +SKIP
+    >>> spec = g[:10].get_rvs_spectra("path/to/Spectroscopy/RvsMeanSpectrum")  # doctest: +SKIP
+
+Rows from any other table keyed by ``source_id`` (e.g., non-single-star solutions) can
+be read with :func:`pyia.read_parquet` and its ``source_id`` argument.
+
+
 From a Table or DataFrame instance
 ----------------------------------
 
