@@ -106,8 +106,32 @@ objects keyed by ``source_id``, and RVS spectra as a
     ... )  # doctest: +SKIP
     >>> spec = g[:10].get_rvs_spectra("path/to/Spectroscopy/RvsMeanSpectrum")  # doctest: +SKIP
 
-Rows from any other table keyed by ``source_id`` (e.g., non-single-star solutions) can
-be read with :func:`pyia.read_parquet` and its ``source_id`` argument.
+Fast reads by ``source_id``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With a local copy of the full DR4 bulk download, set its root directory once, either with
+the ``PYIA_DR4_ROOT`` environment variable or with :func:`pyia.io.set_dr4_root`. You
+can then refer to tables by their archive names (see :func:`pyia.io.list_tables`)::
+
+    >>> pyia.io.set_dr4_root("/path/to/gaia/dr4")  # doctest: +SKIP
+    >>> g = pyia.GaiaData("gaia_source", source_id=ids)  # doctest: +SKIP
+    >>> lcs = g.get_timeseries("epoch_photometry")  # doctest: +SKIP
+
+Rows from any table keyed by ``source_id`` can be read with :func:`pyia.read_table`::
+
+    >>> ep = pyia.read_table(
+    ...     "epoch_astrometry",
+    ...     source_id=ids,
+    ...     columns=["transit_id", "obs_time_tcb", "centroid_pos_al"],
+    ... )  # doctest: +SKIP
+
+This computes each source's region from its ``source_id``
+(:func:`pyia.io.region_of`), opens only those region directories, finds the files
+that hold the sources by bisecting on the parquet footers, and reads each file with a
+short ``source_id`` filter. This is much faster than filtering a whole table on
+``source_id``. Pass ``as_arrow=True`` to get a :class:`pyarrow.Table` instead of an
+:class:`~astropy.table.Table`. To loop over a full large table, read one region at a
+time with :func:`pyia.io.read_region` and :func:`pyia.io.regions`.
 
 
 From a Table or DataFrame instance
@@ -360,4 +384,8 @@ API
 .. automodapi:: pyia
     :no-inheritance-diagram:
     :no-heading:
+    :headings: "=-"
+
+.. automodapi:: pyia.io
+    :no-inheritance-diagram:
     :headings: "=-"

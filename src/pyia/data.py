@@ -155,7 +155,8 @@ class GaiaData:
         if not isinstance(data, Table):
             if isinstance(data, (str, pathlib.Path)):
                 path = pathlib.Path(data)
-                if path.is_dir() or path.suffix == ".parquet":
+                # directories, parquet files, and DR4 table names
+                if path.is_dir() or path.suffix in (".parquet", ""):
                     data = read_parquet(path, **kwargs)
                 else:
                     if any("fits" in x for x in path.suffixes):

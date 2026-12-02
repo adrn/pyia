@@ -10,8 +10,9 @@ import pytest
 from astropy.table import Table
 from astropy.utils.data import get_pkg_data_filename
 
-from pyia import GaiaData, read_parquet
-from pyia.io import region_names
+import pyia.io
+from pyia import GaiaData, read_parquet, read_table
+from pyia.io import list_tables, region_names, region_of, regions, set_dr4_root
 
 # VOTable-in-footer metadata, including a bare <Fg> tag like some real DR4 footers
 FOOTER = {
@@ -26,15 +27,25 @@ FOOTER = {
 
 
 def _write_regions(root: pathlib.Path, tbl: pa.Table) -> pathlib.Path:
-    """Write a pyarrow table as <root>/data/region=<level-2 tile>/sector_0/*.parquet"""
-    tbl = tbl.replace_schema_metadata(FOOTER)
-    sid = tbl["source_id"].to_numpy()
-    regions = np.array([next(r for r in region_names([s]) if len(r) == 3) for s in sid])
-    for r in np.unique(regions):
-        path = root / "data" / f"region={r}" / "sector_0"
-        path.mkdir(parents=True)
-        pq.write_table(tbl.filter(pa.array(regions == r)), path / "part-0.parquet")
-    (root / "_MD5SUM.txt").write_text("not a parquet file\n")
+    """Write a pyarrow table like the DR4 bulk download, sorted by source_id:
+    <root>/data/region=<r>/sector_<k>/<name>_<r>_<k>_<j>.parquet, with up to 4 files in
+    2 sectors per region, and an _MD5SUM.txt listing them.
+    """
+    tbl = tbl.replace_schema_metadata(FOOTER).sort_by("source_id")
+    regs = region_of(tbl["source_id"].to_numpy())
+    md5 = []
+    for r in np.unique(regs):
+        sub = tbl.filter(pa.array(regs == r))
+        # split on source_id boundaries so files don't overlap
+        sid = sub["source_id"].to_numpy()
+        uniq = np.unique(sid)
+        for j, chunk in enumerate(np.array_split(uniq, min(4, len(uniq)))):
+            path = root / "data" / f"region={r}" / f"sector_{j // 2:03d}"
+            path.mkdir(parents=True, exist_ok=True)
+            fname = path / f"{root.name}_{r}_{j // 2:03d}_{j:03d}.parquet"
+            pq.write_table(sub.filter(pa.array(np.isin(sid, chunk))), fname)
+            md5.append(f"0123abcd  ./{fname.relative_to(root)}")
+    (root / "_MD5SUM.txt").write_text("\n".join(md5) + "\n")
     return root
 
 
@@ -45,6 +56,7 @@ def dr4(tmp_path_factory):
         get_pkg_data_filename("data/gdr3_sm.fits"), unit_parse_strict="silent"
     )
     sid = np.asarray(src["source_id"], dtype=np.int64)
+    # gaia_source ids are DR3 ids, which also encode the HEALPix index
     _write_regions(
         root / "GaiaSource", pa.Table.from_pandas(src.to_pandas(), preserve_index=False)
     )
@@ -61,7 +73,7 @@ def dr4(tmp_path_factory):
             "g_flux": np.ones(len(ep_sid)),
         }
     )
-    _write_regions(root / "EpochPhotometry", ep)
+    _write_regions(root / "Photometry" / "EpochPhotometry", ep)
 
     flux = pa.array(np.ones(len(sid) * 961, dtype=np.float32))
     rvs = pa.table(
@@ -71,18 +83,30 @@ def dr4(tmp_path_factory):
             "flux_error": pa.FixedSizeListArray.from_arrays(flux, 961),
         }
     )
-    _write_regions(root / "RvsMeanSpectrum", rvs)
+    _write_regions(root / "Spectroscopy" / "RvsMeanSpectrum", rvs)
     return root, src
 
 
-def test_region_names():
-    # Examples from the DR4 partitioning description: tile 156 at level 4 is "02130",
-    # inside tile 39 at level 3 ("0213") and tile 9 at level 2 ("021")
-    names = region_names([156 << 51])
-    assert {"021", "0213", "02130"} <= set(names)
-    assert all(3 <= len(n) <= 7 for n in names)
-    # Level-0 tiles 10 and 11 use uppercase hex, as in the DR4 directory names
-    assert "A00" in region_names([10 << 59])
+def test_regions():
+    names = regions()
+    assert len(names) == 1788
+    assert all(3 <= len(n) <= 7 for n in names)  # levels 2 to 6
+    assert names[0] == "000"
+
+    # Example from the DR4 lookup notes
+    assert region_of(5821466159821506816) == "A0121"
+    assert isinstance(region_of(5821466159821506816), str)
+
+    # Each region's first level-8 pixel maps back to that region; level-0 tiles
+    # 10 and 11 use uppercase hex, as in the DR4 directory names
+    names_sorted, first = pyia.io._region_table()
+    assert np.all(region_of(first << 43) == names_sorted)
+    assert np.all(region_of((first << 43) + (1 << 43) - 1) == names_sorted)
+    assert region_of(10 << 59).startswith("A")
+    assert region_of(11 << 59).startswith("B")
+
+    sid = [5821466159821506816, 0, 5821466159821506816]
+    assert region_names(sid) == sorted({"A0121", "000"})
 
 
 def test_read_gaia_source(dr4):
@@ -90,7 +114,7 @@ def test_read_gaia_source(dr4):
     gd = GaiaData(root / "GaiaSource")
     assert len(gd) == len(src)
     assert set(gd.source_id) == set(src["source_id"])
-    assert all(len(r) == 3 for r in gd.data["region"])  # leading zeros kept
+    assert set(gd.data["region"]) <= set(regions())  # leading zeros kept
 
     tbl = read_parquet(root / "GaiaSource", columns=["source_id", "pmra", "parallax"])
     assert tbl.colnames == ["source_id", "pmra", "parallax"]
@@ -108,14 +132,16 @@ def test_read_gaia_source(dr4):
 def test_read_by_source_id(dr4):
     root, src = dr4
     subset = np.asarray(src["source_id"][::100])
-    tbl = read_parquet(root / "EpochPhotometry", source_id=subset)
+    tbl = read_parquet(root / "Photometry/EpochPhotometry", source_id=subset)
     assert set(tbl["source_id"]) == set(subset)
     assert len(tbl) == 4 * len(subset)
     assert tbl["g_obs_time"].mask.sum() == len(subset)  # nulls are masked
-    assert all(len(r) == 3 for r in tbl["region"])  # partitions parsed from file list
+    assert tbl["g_obs_time"].unit == u.day
 
     # Relative paths and sources with no data in the table
-    rel = (root / "EpochPhotometry").relative_to(pathlib.Path.cwd(), walk_up=True)
+    rel = (root / "Photometry/EpochPhotometry").relative_to(
+        pathlib.Path.cwd(), walk_up=True
+    )
     assert len(read_parquet(rel, source_id=subset)) == 4 * len(subset)
     assert len(read_parquet(rel, source_id=[156 << 51])) == 0
 
@@ -123,7 +149,7 @@ def test_read_by_source_id(dr4):
 def test_timeseries(dr4):
     root, _ = dr4
     gd = GaiaData(root / "GaiaSource")[:10]
-    ts = gd.get_timeseries(root / "EpochPhotometry")
+    ts = gd.get_timeseries(root / "Photometry/EpochPhotometry")
     assert set(ts) == set(gd.source_id)
     for t in ts.values():
         assert len(t) == 3
@@ -131,14 +157,118 @@ def test_timeseries(dr4):
         assert np.all(np.diff(t.time.jd) > 0)
 
     # Also works with a pre-loaded table
-    ts2 = gd.get_timeseries(read_parquet(root / "EpochPhotometry"))
+    ts2 = gd.get_timeseries(read_parquet(root / "Photometry/EpochPhotometry"))
     assert set(ts2) == set(ts)
 
 
 def test_rvs_spectra(dr4):
     root, _ = dr4
     gd = GaiaData(root / "GaiaSource")[:10]
-    spec = gd.get_rvs_spectra(root / "RvsMeanSpectrum")
+    spec = gd.get_rvs_spectra(root / "Spectroscopy/RvsMeanSpectrum")
     assert spec.flux.shape == (10, 961)
     assert u.allclose(spec.spectral_axis[[0, -1]], [846, 870] * u.nm)
     assert set(spec.meta["table"]["source_id"]) == set(gd.source_id)
+
+
+@pytest.fixture
+def dr4_root(dr4, monkeypatch):
+    root, src = dr4
+    monkeypatch.delenv("PYIA_DR4_ROOT", raising=False)
+    set_dr4_root(root)
+    yield root, src
+    set_dr4_root(None)
+
+
+def test_list_tables(dr4_root):
+    root, _ = dr4_root
+    tables = list_tables()
+    assert tables["gaia_source"] == root / "GaiaSource"  # table at the group level
+    assert tables["epoch_photometry"] == root / "Photometry" / "EpochPhotometry"
+    assert tables["rvs_mean_spectrum"] == root / "Spectroscopy" / "RvsMeanSpectrum"
+
+
+def test_root_from_env(dr4, monkeypatch):
+    root, src = dr4
+    set_dr4_root(None)
+    monkeypatch.delenv("PYIA_DR4_ROOT", raising=False)
+    with pytest.raises(FileNotFoundError, match="PYIA_DR4_ROOT"):
+        read_table("gaia_source", source_id=src["source_id"][:3])
+
+    monkeypatch.setenv("PYIA_DR4_ROOT", str(root))
+    tbl = read_table("gaia_source", source_id=src["source_id"][:3])
+    assert len(tbl) == 3
+
+    # explicit root= wins
+    monkeypatch.setenv("PYIA_DR4_ROOT", "/nonexistent")
+    assert (
+        len(read_table("gaia_source", source_id=src["source_id"][:3], root=root)) == 3
+    )
+
+
+def test_read_table(dr4_root):
+    root, src = dr4_root
+    sid = np.asarray(src["source_id"], dtype=np.int64)
+    subset = sid[::37]
+
+    tbl = read_table("gaia_source", source_id=subset, columns=["parallax", "ra"])
+    assert tbl.colnames == ["source_id", "parallax", "ra"]  # id column added
+    assert set(tbl["source_id"]) == set(subset)
+    assert len(tbl) == len(subset)
+    assert tbl["parallax"].unit == u.mas
+
+    # Same result by relative path, absolute path, and with duplicated input ids
+    for t in ("GaiaSource", root / "GaiaSource"):
+        tbl2 = read_table(t, source_id=np.concatenate([subset, subset]))
+        assert set(tbl2["source_id"]) == set(subset)
+        assert len(tbl2) == len(subset)
+
+    # Raw pyarrow output
+    pa_tbl = read_table("epoch_photometry", source_id=subset, as_arrow=True)
+    assert isinstance(pa_tbl, pa.Table)
+    assert pa_tbl.num_rows == 4 * len(subset)
+
+    # Extra filters are combined with the id selection
+    g = np.asarray(src["phot_g_mean_mag"])
+    tbl = read_table(
+        "gaia_source", source_id=subset, filters=[("phot_g_mean_mag", "<", 15)]
+    )
+    assert len(tbl) == np.sum(g[::37] < 15)
+
+    # Sources not in the table give an empty table with the right columns
+    empty = read_table("gaia_source", source_id=[156 << 51], columns=["ra"])
+    assert len(empty) == 0
+    assert empty.colnames == ["source_id", "ra"]
+
+    # Whole (small) table, read through _MD5SUM.txt
+    assert len(read_table("gaia_source")) == len(src)
+
+    # GaiaData by table name, and time series by table name
+    gd = GaiaData("gaia_source", source_id=subset)
+    assert len(gd) == len(subset)
+    assert set(gd.get_timeseries("epoch_photometry")) == set(subset)
+
+
+def test_read_region(dr4_root):
+    _, src = dr4_root
+    sid = np.asarray(src["source_id"], dtype=np.int64)
+    r = region_of(sid[0])
+    tbl = pyia.io.read_region("gaia_source", r)
+    assert len(tbl) > 0
+    assert set(tbl["source_id"]) == set(sid[region_of(sid) == r])
+
+
+def test_bisection_opens_few_footers(dr4_root, monkeypatch):
+    _, src = dr4_root
+    sid = np.asarray(src["source_id"], dtype=np.int64)
+    calls = []
+    orig = pyia.io._id_range
+
+    def counting(path, id_column):
+        calls.append(path)
+        return orig(path, id_column)
+
+    monkeypatch.setattr(pyia.io, "_id_range", counting)
+    # one source: at most ceil(log2(4)) + 1 footers in its region (4 files max)
+    tbl = read_table("epoch_photometry", source_id=sid[:1])
+    assert len(tbl) == 4
+    assert 1 <= len(calls) <= 3
