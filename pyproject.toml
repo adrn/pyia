@@ -58,9 +58,7 @@ dev = [
   {include-group = "test"},
   {include-group = "docs"},
   "mypy",
-  "ruff",
   "pylint",
-  "pre-commit",
 ]
 
 [project.urls]
