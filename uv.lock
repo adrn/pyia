@@ -1473,6 +1473,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyarrow" },
+    { name = "specutils" },
 ]
 
 [package.dev-dependencies]
@@ -1486,7 +1487,6 @@ dev = [
     { name = "pytest" },
     { name = "pytest-astropy" },
     { name = "pytest-cov" },
-    { name = "specutils" },
     { name = "sphinx" },
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-automodapi" },
@@ -1497,7 +1497,6 @@ docs = [
     { name = "dustmaps" },
     { name = "matplotlib" },
     { name = "pydata-sphinx-theme" },
-    { name = "specutils" },
     { name = "sphinx" },
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-automodapi" },
@@ -1506,7 +1505,6 @@ docs = [
 extra = [
     { name = "astroquery" },
     { name = "dustmaps" },
-    { name = "specutils" },
 ]
 test = [
     { name = "astroquery" },
@@ -1514,7 +1512,6 @@ test = [
     { name = "pytest" },
     { name = "pytest-astropy" },
     { name = "pytest-cov" },
-    { name = "specutils" },
 ]
 
 [package.metadata]
@@ -1523,6 +1520,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyarrow" },
+    { name = "specutils" },
 ]
 
 [package.metadata.requires-dev]
@@ -1536,7 +1534,6 @@ dev = [
     { name = "pytest", specifier = ">=6" },
     { name = "pytest-astropy" },
     { name = "pytest-cov", specifier = ">=3" },
-    { name = "specutils" },
     { name = "sphinx", specifier = ">=7.0" },
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-automodapi" },
@@ -1547,7 +1544,6 @@ docs = [
     { name = "dustmaps" },
     { name = "matplotlib" },
     { name = "pydata-sphinx-theme" },
-    { name = "specutils" },
     { name = "sphinx", specifier = ">=7.0" },
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-automodapi" },
@@ -1556,7 +1552,6 @@ docs = [
 extra = [
     { name = "astroquery" },
     { name = "dustmaps" },
-    { name = "specutils" },
 ]
 test = [
     { name = "astroquery" },
@@ -1564,7 +1559,6 @@ test = [
     { name = "pytest", specifier = ">=6" },
     { name = "pytest-astropy" },
     { name = "pytest-cov", specifier = ">=3" },
-    { name = "specutils" },
 ]
 
 [[package]]

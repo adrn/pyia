@@ -30,13 +30,13 @@ dependencies = [
   "numpy",
   "pandas",
   "pyarrow",
+  "specutils",
 ]
 
 [dependency-groups]
 extra = [
   "astroquery",
   "dustmaps",
-  "specutils",
 ]
 test = [
   {include-group = "extra"},

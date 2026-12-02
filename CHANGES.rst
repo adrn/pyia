@@ -12,10 +12,10 @@ Breaking changes
 
 - Python 3.12 or later is now required.
 
-- ``pyarrow`` is now a required dependency.
+- ``pyarrow`` and ``specutils`` are now required dependencies.
 
-- The ``pyia[optional]`` extra was removed. Install ``astroquery``, ``dustmaps``,
-  or ``specutils`` directly if you need them.
+- The ``pyia[optional]`` extra was removed. Install ``astroquery`` or ``dustmaps``
+  directly if you need them.
 
 New features
 ------------
