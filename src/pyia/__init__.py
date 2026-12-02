@@ -6,6 +6,15 @@ pyia: A Python package for working with data from the Gaia mission
 
 from . import data
 from ._version import version as __version__
-from .data import GaiaData
+from .data import RVS_WAVELENGTH, GaiaData, gaia_time
+from .io import read_parquet, read_table
 
-__all__ = ["GaiaData", "__version__", "data"]
+__all__ = [
+    "RVS_WAVELENGTH",
+    "GaiaData",
+    "__version__",
+    "data",
+    "gaia_time",
+    "read_parquet",
+    "read_table",
+]

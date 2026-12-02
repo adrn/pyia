@@ -4,6 +4,17 @@
 - Added a new ``GaiaData.filter()`` method to enable filtering based on column
   names and value ranges.
 
+- Added support for Gaia DR4: ``GaiaData`` and the new ``pyia.read_parquet()`` read
+  parquet files and Hive-partitioned DR4 table directories (with ``columns``,
+  ``filters``, and region-pruned ``source_id`` selection). The default data release is
+  now DR4 (reference epoch J2017.5), and ``from_source_id()`` supports DR3 to DR4.
+
+- Added ``GaiaData.get_timeseries()`` (epoch photometry or radial velocities as
+  astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
+  specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.
+
+- ``pyarrow`` is now a required dependency.
+
 
 1.3 (2021-07-01)
 ================

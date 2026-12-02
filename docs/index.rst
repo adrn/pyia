@@ -75,6 +75,65 @@ The file can be in any format readable by Astropy, including FITS, HDF5, ASCII, 
 etc.
 
 
+From *Gaia* DR4 parquet tables
+------------------------------
+
+*Gaia* DR4 tables can also be distributed as directories of Hive-partitioned parquet
+files (``<Table>/data/region=<cell>/sector_<...>/*.parquet``). Pass the table directory
+(or a single parquet file) to :class:`~pyia.GaiaData`. Use ``columns`` and ``filters``
+(see :func:`pyia.read_parquet`) to avoid loading the full table, e.g., to keep only
+sources with reliable astrometry in one region::
+
+    >>> g = pyia.GaiaData(
+    ...     "path/to/GaiaSource",
+    ...     filters=[("region", "==", "021"), ("unreliable_astrometry", "==", False)],
+    ... )  # doctest: +SKIP
+
+Note that rows that came from non-single-star solutions can have a null
+``unreliable_astrometry`` flag, and comparisons in ``filters`` exclude nulls.
+
+All of the large DR4 tables share the same ``region`` partitions, which are HEALPix
+tiles that can be computed from ``source_id``. Epoch data and spectra for the sources in
+a :class:`~pyia.GaiaData` instance can therefore be loaded by reading only the regions
+that contain those sources. Time series (e.g., epoch photometry or epoch radial
+velocities) are returned as a dictionary of :class:`~astropy.timeseries.TimeSeries`
+objects keyed by ``source_id``, and RVS spectra as a
+`specutils <https://specutils.readthedocs.io>`_ ``Spectrum``::
+
+    >>> lcs = g[:10].get_timeseries("path/to/Photometry/EpochPhotometry")  # doctest: +SKIP
+    >>> rvs = g[:10].get_timeseries(
+    ...     "path/to/Spectroscopy/RvsEpochParametersSingle", time_colname="obs_time_rv"
+    ... )  # doctest: +SKIP
+    >>> spec = g[:10].get_rvs_spectra("path/to/Spectroscopy/RvsMeanSpectrum")  # doctest: +SKIP
+
+Fast reads by ``source_id``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With a local copy of the full DR4 bulk download, set its root directory once, either with
+the ``PYIA_DR4_ROOT`` environment variable or with :func:`pyia.io.set_dr4_root`. You
+can then refer to tables by their archive names (see :func:`pyia.io.list_tables`)::
+
+    >>> pyia.io.set_dr4_root("/path/to/gaia/dr4")  # doctest: +SKIP
+    >>> g = pyia.GaiaData("gaia_source", source_id=ids)  # doctest: +SKIP
+    >>> lcs = g.get_timeseries("epoch_photometry")  # doctest: +SKIP
+
+Rows from any table keyed by ``source_id`` can be read with :func:`pyia.read_table`::
+
+    >>> ep = pyia.read_table(
+    ...     "epoch_astrometry",
+    ...     source_id=ids,
+    ...     columns=["transit_id", "obs_time_tcb", "centroid_pos_al"],
+    ... )  # doctest: +SKIP
+
+This computes each source's region from its ``source_id``
+(:func:`pyia.io.region_of`), opens only those region directories, finds the files
+that hold the sources by bisecting on the parquet footers, and reads each file with a
+short ``source_id`` filter. This is much faster than filtering a whole table on
+``source_id``. Pass ``as_arrow=True`` to get a :class:`pyarrow.Table` instead of an
+:class:`~astropy.table.Table`. To loop over a full large table, read one region at a
+time with :func:`pyia.io.read_region` and :func:`pyia.io.regions`.
+
+
 From a Table or DataFrame instance
 ----------------------------------
 
@@ -325,4 +384,8 @@ API
 .. automodapi:: pyia
     :no-inheritance-diagram:
     :no-heading:
+    :headings: "=-"
+
+.. automodapi:: pyia.io
+    :no-inheritance-diagram:
     :headings: "=-"

@@ -29,12 +29,14 @@ dependencies = [
   "astropy",
   "numpy",
   "pandas",
+  "pyarrow",
 ]
 
 [dependency-groups]
 extra = [
   "astroquery",
   "dustmaps",
+  "specutils",
 ]
 test = [
   {include-group = "extra"},
@@ -121,7 +123,9 @@ module = [
   "astropy.*",
   "numpy.*",
   "astroquery.*",
-  "dustmaps.*"
+  "dustmaps.*",
+  "pyarrow.*",
+  "specutils.*",
 ]
 ignore_missing_imports = true
 
