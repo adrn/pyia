@@ -388,4 +388,4 @@ API
 
 .. automodapi:: pyia.io
     :no-inheritance-diagram:
-    :headings: "=-"
+    :headings: =-
