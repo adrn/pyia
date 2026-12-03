@@ -435,3 +435,14 @@ def test_gaia_time_inputs():
 
     with pytest.raises(u.UnitConversionError):
         pyia.gaia_time(2.0 * u.mas)
+
+
+def test_get_obs_time():
+    ns = np.array([[0, 86_400 * 10**9]] * 3)
+    t = GaiaData(Table({"obs_time_tcb": ns})).get_obs_time()  # ns, without a unit
+    assert t.scale == "tcb"
+    assert t.shape == (3, 2)
+    assert u.allclose((t[0] - t[0, 0]).to(u.day), [0, 1] * u.day)
+
+    t = GaiaData(Table({"g_obs_time": [1.0, 2.0] * u.day})).get_obs_time()
+    assert u.allclose(t.jd - 2455197.5, [1.0, 2.0])

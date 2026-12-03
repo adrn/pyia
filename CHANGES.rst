@@ -46,7 +46,8 @@ New features
   parquet tables, and the API pages list each class's methods in the sidebar.
 
 - Added ``GaiaData.get_time_since_ref_epoch()``: the time of each observation in an
-  epoch table relative to the reference epoch, as an astropy ``TimeDelta``.
+  epoch table relative to the reference epoch, as an astropy ``TimeDelta``, and
+  ``GaiaData.get_obs_time()`` for the observation times as an astropy ``Time``.
 
 - ``pyia.gaia_time()`` accepts quantities and table columns in any time unit (e.g.,
   ``obs_time_tcb`` in ns), ``TimeDelta`` objects, and ``Time`` objects.

@@ -1028,13 +1028,9 @@ class GaiaData:
             return Time(self.ref_epoch.value, format="jyear", scale="tcb")
         return Time(ref_epoch, format="jyear", scale="tcb")
 
-    def get_time_since_ref_epoch(
-        self,
-        time_colname: str | None = None,
-        ref_epoch: float | Time = REF_EPOCH[LATEST_RELEASE],
-    ) -> TimeDelta:
-        """Get the time of each observation relative to the reference epoch of the
-        astrometry, for epoch data (e.g., rows of a DR4 epoch table).
+    def get_obs_time(self, time_colname: str | None = None) -> Time:
+        """Get the observation times of epoch data (e.g., rows of a DR4 epoch table) as
+        a :class:`~astropy.time.Time` in TCB (see :func:`pyia.gaia_time`).
 
         Parameters
         ----------
@@ -1044,16 +1040,12 @@ class GaiaData:
             nanoseconds). The column's unit is used if it has one. Defaults to the first
             of ``g_obs_time``, ``bp_obs_time``, ``rp_obs_time``, ``obs_time_rv``, and
             ``obs_time_tcb`` in the table.
-        ref_epoch
-            The reference epoch, as for :meth:`get_skycoord`: only used if the table
-            has no ``ref_epoch`` column. Defaults to the reference epoch of the most
-            recent data release (see ``pyia.REF_EPOCH``).
 
         Returns
         -------
-        :class:`~astropy.time.TimeDelta`
-            The time of each observation minus the reference epoch, with the shape of
-            the time column (e.g., ``(n_transits, 10)`` for ``obs_time_tcb``).
+        :class:`~astropy.time.Time`
+            With the shape of the time column (e.g., ``(n_transits, 10)`` for
+            ``obs_time_tcb``).
         """
         if time_colname is None:
             time_colname = next(
@@ -1067,12 +1059,37 @@ class GaiaData:
                 raise ValueError(msg)
 
         t = getattr(self, time_colname)
-        if getattr(t, "unit", None) is None or t.unit.physical_type != "time":
+        if getattr(t, "unit", None) in (None, u.one):
             # DR4 conventions for columns without a time unit
-            unit = u.ns if time_colname == "obs_time_tcb" else u.day
-            t = np.asarray(t, dtype=float) * unit
+            t = np.asarray(t, dtype=float) * (
+                u.ns if time_colname == "obs_time_tcb" else u.day
+            )
+        return gaia_time(t)
 
-        return gaia_time(t.to_value(u.day)) - self._ref_epoch_time(ref_epoch)
+    def get_time_since_ref_epoch(
+        self,
+        time_colname: str | None = None,
+        ref_epoch: float | Time = REF_EPOCH[LATEST_RELEASE],
+    ) -> TimeDelta:
+        """Get the time of each observation relative to the reference epoch of the
+        astrometry, for epoch data (e.g., rows of a DR4 epoch table).
+
+        Parameters
+        ----------
+        time_colname
+            The time column, as for :meth:`get_obs_time`.
+        ref_epoch
+            The reference epoch, as for :meth:`get_skycoord`: only used if the table
+            has no ``ref_epoch`` column. Defaults to the reference epoch of the most
+            recent data release (see ``pyia.REF_EPOCH``).
+
+        Returns
+        -------
+        :class:`~astropy.time.TimeDelta`
+            The time of each observation minus the reference epoch, with the shape of
+            the time column (e.g., ``(n_transits, 10)`` for ``obs_time_tcb``).
+        """
+        return self.get_obs_time(time_colname) - self._ref_epoch_time(ref_epoch)
 
     def get_error_samples(
         self,

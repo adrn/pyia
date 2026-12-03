@@ -200,7 +200,11 @@ Rows with a null time are dropped. For BP or RP light curves, pass
 DR4 gives no magnitude uncertainties, so work with fluxes where you need errors.
 
 To convert a time column yourself, e.g. from a table read with
-:func:`pyia.io.read_table`, use ``pyia.gaia_time(phot["g_obs_time"])``.
+:func:`pyia.io.read_table`, use ``pyia.gaia_time(phot["g_obs_time"])``:
+:func:`pyia.gaia_time` takes a column or :class:`~astropy.units.Quantity` in any time
+unit, a :class:`~astropy.time.TimeDelta`, or numbers in days, all counted from J2010.0
+(TCB). For a :class:`~pyia.GaiaData` made from an epoch table,
+:meth:`~pyia.GaiaData.get_obs_time` does this for its time column.
 
 
 Epoch radial velocities
@@ -267,12 +271,14 @@ arrays with one value per CCD (10 per transit). These are read as 2D columns:
     ep["centroid_pos_al"].shape  # (number of transits, 10)
 
 ``obs_time_tcb`` is the time of each CCD observation at *Gaia* (not barycentric), as an
-integer number of nanoseconds since J2010.0 (TCB). J2010.0 is the same zero point that
-:func:`pyia.gaia_time` uses, so:
+integer number of nanoseconds since J2010.0 (TCB). J2010.0 is the same zero point as the
+other epoch times, and :func:`pyia.gaia_time` uses the column's unit, so either of these
+gives an astropy :class:`~astropy.time.Time`:
 
 .. code-block:: python
 
-    t = pyia.gaia_time(ep["obs_time_tcb"] / 86400e9)  # shape (number of transits, 10)
+    t = pyia.gaia_time(ep["obs_time_tcb"])  # shape (number of transits, 10)
+    t = pyia.GaiaData(ep).get_obs_time("obs_time_tcb")
 
 For fitting the astrometry, you usually want the time relative to the reference epoch
 of the astrometric solution (J2017.5 TCB for DR4, see ``pyia.REF_EPOCH``).
