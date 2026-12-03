@@ -1,7 +1,9 @@
 """Data structures."""
 
 # Standard library
+import functools
 import logging
+import operator
 import pathlib
 import warnings
 from typing import Any, Union
@@ -11,13 +13,16 @@ import astropy.coordinates as coord
 import astropy.units as u
 import numpy as np
 import numpy.typing as npt
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.dataset as ds
 from astropy.nddata import StdDevUncertainty
 from astropy.table import Column, Table
 from astropy.time import Time
 from astropy.timeseries import TimeSeries
 
 from pyia.extinction import get_ext_dr2_Babusiaux
-from pyia.io import read_parquet
+from pyia.io import _as_expression, _finalize, _footer_units, open_dataset, read_parquet
 
 __all__ = ["RVS_WAVELENGTH", "GaiaData", "gaia_time"]
 
@@ -109,14 +114,22 @@ class GaiaData:
     should work with Gaia catalog data from any data release, i.e., DR1 gaia_source or
     TGAS, or DR2, EDR3, DR3, DR4 gaia_source tables.
 
+    The data are held in ``.data``, either in memory as an :class:`astropy.table.Table`,
+    or lazily, on disk, as a :class:`pyarrow.dataset.Dataset` (see ``is_lazy``). Parquet
+    input is lazy: ``filter()`` and ``colnames`` don't read anything, and the first
+    access to values (e.g., ``.ra`` or ``get_skycoord()``) loads the selected rows and
+    columns into memory once (or call ``load()``).
+
     Parameters
     ----------
     data
         The input Gaia data set, either as a pre-loaded table, data frame, or dictionary
-        of columns, or a filename to load. The filename can point to any file format
-        that can be read by :class:`astropy.table.Table`, or to a parquet file or
-        directory of parquet files (e.g., a Gaia DR4 table directory), which is read
-        with :func:`pyia.io.read_parquet`.
+        of columns, a :class:`pyarrow.Table`, a :class:`pyarrow.dataset.Dataset`, or a
+        filename to load. The filename can point to any file format that can be read
+        by :class:`astropy.table.Table`, or to a parquet file, directory of parquet
+        files, or Gaia DR4 table, which is opened lazily with
+        :func:`pyia.io.open_dataset` (or read right away with
+        :func:`pyia.io.read_parquet` if ``source_id`` is given).
     distance_colname
         The name of the column to use for distance. Defaults to ``parallax``. This is
         useful if you use a non-Gaia column for distance.
@@ -137,13 +150,19 @@ class GaiaData:
         The Astropy unit of the radial velocity column. Defaults to ``u.km/u.s``.
     **kwargs
         Any additional keyword arguments are passed to :class:`astropy.table.Table`
-        ``read()``, or to :func:`pyia.io.read_parquet` for parquet input (e.g.,
-        ``columns=`` and ``filters=``).
+        ``read()``, or to :func:`pyia.io.read_parquet` for parquet input with
+        ``source_id``. For lazy (parquet or Dataset) input, ``columns=`` selects the
+        columns to load and ``filters=`` (as for :meth:`filter`) the rows.
     """
 
     def __init__(
         self,
-        data: Table | str | pathlib.Path | dict[str, npt.ArrayLike],
+        data: Table
+        | str
+        | pathlib.Path
+        | dict[str, npt.ArrayLike]
+        | pa.Table
+        | ds.Dataset,
         distance_colname: str = "parallax",
         distance_error_colname: str = "parallax_error",
         distance_unit: u.Unit | str | None = None,
@@ -152,46 +171,39 @@ class GaiaData:
         radial_velocity_unit: u.Unit | str | None = None,
         **kwargs: Any,
     ) -> None:
-        if not isinstance(data, Table):
-            if isinstance(data, (str, pathlib.Path)):
-                path = pathlib.Path(data)
-                # directories, parquet files, and DR4 table names
-                if path.is_dir() or path.suffix in (".parquet", ""):
-                    data = read_parquet(path, **kwargs)
-                else:
-                    if any("fits" in x for x in path.suffixes):
-                        kwargs.setdefault("unit_parse_strict", "silent")
-                    data = Table.read(path, **kwargs)
-
+        if isinstance(data, (str, pathlib.Path)):
+            path = pathlib.Path(data)
+            # directories, parquet files, and DR4 table names
+            if not (path.is_dir() or path.suffix in (".parquet", "")):
+                if any("fits" in x for x in path.suffixes):
+                    kwargs.setdefault("unit_parse_strict", "silent")
+                data = Table.read(path, **kwargs)
+            elif "source_id" in kwargs:  # a small selection: read it now, quickly
+                data = read_parquet(path, **kwargs)
             else:
-                # the dict-like object might have Quantity's, so we want to
-                # preserve any units
-                data = Table(data, **kwargs)
+                data = open_dataset(path)
 
-        # HACK: make sure table isn't masked, until astropy fully supports masked
-        # quantities
-        if data.masked:
-            cols = []
-            for c in data.colnames:
-                col = data[c]
-                col.mask = None
-                cols.append(Column(col))
-            data = Table(cols, copy=False)
+        # Columns to load, for lazy data. Set before anything that uses colnames.
+        self._columns: list[str] | None = None
+        if isinstance(data, ds.Dataset):
+            self._columns = kwargs.pop("columns", None)
+            if (filters := kwargs.pop("filters", None)) is not None:
+                data = data.filter(_as_expression(filters))
+            if kwargs:
+                msg = f"Unexpected keyword arguments for lazy data: {sorted(kwargs)}"
+                raise TypeError(msg)
+        elif isinstance(data, pa.Table):
+            data = _finalize(data, data.schema, as_arrow=False)
+        elif not isinstance(data, Table):
+            # the dict-like object might have Quantity's, so we want to
+            # preserve any units
+            data = Table(data, **kwargs)
 
         # Create a copy of the default unit map
         self.units = gaia_unit_map.copy()
 
-        # Store the source table
+        # Store the source table or dataset
         self.data = data
-
-        # Update the unit map with the table units
-        self._invalid_units = {}
-        for c in data.colnames:
-            if data[c].unit is not None:
-                try:
-                    self.units[c] = u.Unit(str(data[c].unit))
-                except ValueError:
-                    self._invalid_units[c] = data[c].unit
 
         self.radial_velocity_colname = str(radial_velocity_colname)
         self.radial_velocity_error_colname = str(radial_velocity_error_colname)
@@ -206,6 +218,63 @@ class GaiaData:
             "radial_velocity_unit": radial_velocity_unit,
         }
 
+        if isinstance(data, ds.Dataset):
+            self._set_dataset(data)
+        else:
+            self._set_table(data)
+
+    def _set_table(self, data: Table) -> None:
+        """Hold an in-memory table: units, custom column checks, and caches."""
+        # HACK: make sure table isn't masked, until astropy fully supports masked
+        # quantities
+        if data.masked:
+            cols = []
+            for c in data.colnames:
+                col = data[c]
+                col.mask = None
+                cols.append(Column(col))
+            data = Table(cols, copy=False)
+
+        self.data = data
+
+        # Update the unit map with the table units
+        self._invalid_units: dict[str, Any] = {}
+        for c in data.colnames:
+            if data[c].unit is not None:
+                self._add_unit(c, data[c].unit)
+
+        self._check_custom_columns(
+            {c: getattr(data[c], "unit", None) for c in data.colnames}
+        )
+        self._has_rv = self.radial_velocity_colname in self.colnames
+
+        # For caching later
+        self._cache: dict[Any, Any] = {}
+
+    def _set_dataset(self, data: ds.Dataset) -> None:
+        """Hold a lazy dataset: units from its parquet footer metadata, without reading
+        any data."""
+        self.data = data
+        self._invalid_units = {}
+        col_units = {}
+        for c, unit_str in _footer_units(data.schema).items():
+            if c in self.colnames:
+                col_units[c] = u.Unit(unit_str, format="vounit", parse_strict="silent")
+                self._add_unit(c, col_units[c])
+
+        self._check_custom_columns(col_units)
+        self._has_rv = self.radial_velocity_colname in self.colnames
+        self._cache = {}
+
+    def _add_unit(self, name: str, unit: Any) -> None:
+        try:
+            self.units[name] = u.Unit(str(unit))
+        except ValueError:
+            self._invalid_units[name] = unit
+
+    def _check_custom_columns(self, col_units: dict[str, Any]) -> None:
+        """Check the custom distance and radial velocity columns, given the units of
+        the columns as stored (``None`` if a column has none)."""
         for colname, default, unit in zip(
             [
                 self.radial_velocity_colname,
@@ -214,35 +283,59 @@ class GaiaData:
                 self.distance_error_colname,
             ],
             ["radial_velocity", "radial_velocity_error", "parallax", "parallax_error"],
-            [radial_velocity_unit, radial_velocity_unit, distance_unit, distance_unit],
+            [self._extra_kw["radial_velocity_unit"]] * 2
+            + [self._extra_kw["distance_unit"]] * 2,
             strict=True,
         ):
-            if colname not in self.data.colnames and colname != default:
+            if colname == default:
+                continue
+
+            if colname not in self.colnames:
                 msg = f"Column '{colname}' not found in data table."
                 raise ValueError(msg)
 
-            if colname != default:
-                col = self.data[colname]
-                if not hasattr(col, "unit") or col.unit == u.one or col.unit is None:
-                    if unit is None:
-                        msg = (
-                            "If you use a custom column for radial velocity or "
-                            "distance, and/or their respective errors, that column "
-                            "must have an associated astropy unit, or you must specify "
-                            f"the corresponding ..._unit keyword argument. {colname} "
-                            "does not have a unit."
-                        )
-                        raise ValueError(msg)
-                    self.units[colname] = unit
+            col_unit = col_units.get(colname)
+            if col_unit is None or col_unit == u.one:
+                if unit is None:
+                    msg = (
+                        "If you use a custom column for radial velocity or "
+                        "distance, and/or their respective errors, that column "
+                        "must have an associated astropy unit, or you must specify "
+                        f"the corresponding ..._unit keyword argument. {colname} "
+                        "does not have a unit."
+                    )
+                    raise ValueError(msg)
+                self.units[colname] = unit
 
-                elif unit is not None:
-                    self.data[colname] = u.Quantity(col).to_value(unit)
-                    self.units[colname] = unit
+            elif unit is not None and not self.is_lazy:  # lazy: converted on load
+                self.data[colname] = u.Quantity(self.data[colname]).to_value(unit)
+                self.units[colname] = unit
 
-        self._has_rv = self.radial_velocity_colname in self.data.colnames
+    @property
+    def is_lazy(self) -> bool:
+        """``True`` if the data are a lazy :class:`pyarrow.dataset.Dataset` that hasn't
+        been loaded yet."""
+        return isinstance(self.data, ds.Dataset)
 
-        # For caching later
-        self._cache: dict[Any, Any] = {}
+    @property
+    def colnames(self) -> list[str]:
+        """The column names, without loading lazy data."""
+        if self.is_lazy:
+            return list(self._columns or self.data.schema.names)
+        return list(self.data.colnames)
+
+    def load(self) -> "GaiaData":
+        """Load lazy data into memory (in place) and return this object.
+
+        This reads the selected rows and columns in one scan. It happens on its own the
+        first time values are needed, so calling it is only needed to control when.
+        """
+        if self.is_lazy:
+            dset = self.data
+            pa_tbl = dset.to_table(columns=self._columns)
+            self._set_table(_finalize(pa_tbl, dset.schema, as_arrow=False))
+            self._columns = None
+        return self
 
     @classmethod
     def from_query(
@@ -380,14 +473,21 @@ class GaiaData:
     def __getattr__(self, name: Any) -> npt.NDArray | u.Quantity:
         # to prevent recursion errors:
         # nedbatchelder.com/blog/201010/surprising_getattr_recursion.html
-        if name in ["data", "units"]:
-            raise AttributeError()
+        # Private names are never columns: don't load lazy data for probes like
+        # _repr_html_ or __array__
+        if name in ["data", "units"] or name.startswith("_"):
+            raise AttributeError(name)
 
-        if name == "designation" and "DESIGNATION" in self.data.colnames:
+        if name == "designation" and "DESIGNATION" in self.colnames:
             # TODO: workaround for issue reported to astroquery
             # https://github.com/astropy/astroquery/issues/2911
-            return self.data["DESIGNATION"]
+            return self.load().data["DESIGNATION"]
 
+        if name not in self.colnames:
+            msg = f"'{type(self).__name__}' object has no attribute or column '{name}'"
+            raise AttributeError(msg)
+
+        self.load()
         try:
             coldata = self.data[name]
             if hasattr(coldata, "mask") and coldata.mask is not None:
@@ -405,7 +505,7 @@ class GaiaData:
         return arr
 
     def __setattr__(self, name: Any, val: Any) -> None:
-        if name in ["data", "units"]:
+        if name in ["data", "units"] or name.startswith("_"):
             # needs to be here to catch the first time we enter this func.
             super().__setattr__(name, val)
 
@@ -416,28 +516,31 @@ class GaiaData:
                     " object (with units)."
                 )
                 raise ValueError(msg)
+            self.load()
             self.data[name] = val
             self.units[name] = val.unit
 
-        elif name in self.data.columns:
+        elif name in self.colnames:
+            self.load()
             self.data[name] = val
 
         else:
             super().__setattr__(name, val)
 
     def __dir__(self) -> list[str]:
-        return list(super().__dir__()) + [str(k) for k in self.data.columns]
+        return list(super().__dir__()) + self.colnames
 
     def __getitem__(
         self, slc: int | slice | npt.NDArray | str
     ) -> Union["GaiaData", Any]:
+        if isinstance(slc, str):
+            return self.__getattr__(slc)
         if isinstance(slc, int):
             slc = slice(slc, slc + 1)
-        elif isinstance(slc, str):
-            return self.__getattr__(slc)
-        return self.__class__(self.data[slc], **self._extra_kw)
+        return self.__class__(self.load().data[slc], **self._extra_kw)
 
     def __setitem__(self, name: Any, val: Any) -> None:
+        self.load()
         if hasattr(val, "unit"):
             self.data[name] = val.value
             self.units[name] = val.unit
@@ -445,15 +548,23 @@ class GaiaData:
             self.data[name] = val
 
     def __len__(self) -> int:
+        if self.is_lazy:
+            return int(self.data.count_rows())
         return len(self.data)
 
     def __str__(self) -> str:
         names = ["ra", "dec", "parallax", "pmra", "pmdec"]
         if self._has_rv:
             names.append("radial_velocity")
+        if self.is_lazy:  # a preview of the first rows
+            names = [n for n in names if n in self.colnames]
+            head = self.data.head(5, columns=names)
+            return str(_finalize(head, self.data.schema, as_arrow=False))
         return str(self.data[names])
 
     def __repr__(self) -> str:
+        if self.is_lazy:
+            return f"<GaiaData: lazy, {len(self.colnames)} columns>"
         return f"<GaiaData: {len(self):d} rows>"
 
     ##########################################################################
@@ -620,6 +731,7 @@ class GaiaData:
             A dictionary of the units of the covariance matrix rows/columns.
         """
 
+        self.load()
         if RAM_threshold is not None:
             # Raise error if the user is going to blow up their RAM
             estimated_RAM = 6 * 6 * len(self) * 8 * u.bit
@@ -656,7 +768,7 @@ class GaiaData:
                 err = getattr(self, self.distance_error_colname)
             elif name == self.radial_velocity_colname:
                 err = getattr(self, self.radial_velocity_error_colname)
-            elif name + "_error" in self.data.colnames:
+            elif name + "_error" in self.colnames:
                 err = getattr(self, name + "_error")
             else:
                 err = 0.0 * units[name]
@@ -667,7 +779,7 @@ class GaiaData:
                 if j <= i:
                     continue
 
-                if f"{name1}_{name2}_corr" in self.data.colnames:
+                if f"{name1}_{name2}_corr" in self.colnames:
                     corr = getattr(self, f"{name1}_{name2}_corr")
                 else:
                     corr = 0.0
@@ -850,7 +962,7 @@ class GaiaData:
             kw["radial_velocity"] = self.get_radial_velocity()
 
         # Reference epoch
-        if "ref_epoch" in self.data.colnames:
+        if "ref_epoch" in self.colnames:
             obstime = Time(self.ref_epoch.value, format="jyear")
         else:
             obstime = Time(ref_epoch, format="jyear")
@@ -937,13 +1049,23 @@ class GaiaData:
 
         return self.__class__(d, **self._extra_kw)
 
-    def filter(self, **kwargs: Any) -> "GaiaData":
+    def filter(self, *expressions: Any, **ranges: Any) -> "GaiaData":
         """
-        Filter the data based on columns and data ranges.
+        Filter the data based on columns and data ranges, or pyarrow expressions.
+
+        For lazy data, this only records the filter (with
+        :meth:`pyarrow.dataset.Dataset.filter`) and returns a new lazy object: nothing
+        is read. In-memory data are filtered right away. All the conditions are
+        combined with "and".
 
         Parameters
         ----------
-        **kwargs
+        *expressions
+            Row filters, each either a :class:`pyarrow.dataset.Expression`, e.g.,
+            ``pyarrow.compute.field("ruwe") < 1.4``, or a list of tuples in the DNF
+            format accepted by :func:`pyarrow.parquet.read_table`, e.g.,
+            ``[("ruwe", "<", 1.4)]``. Values are in the units the columns are stored in.
+        **ranges
             Keys should be column names, values should be tuples representing
             ranges to select the column values withing. For example, to select
             parallaxes between 0.5 and 5, pass ``parallax=(0.5, 5)*u.mas``.
@@ -955,22 +1077,43 @@ class GaiaData:
         `GaiaData`
             The same data table, but filtered.
         """
-        mask: npt.NDArray[np.bool_] = np.ones(len(self), dtype=bool)
-        for k, (x1, x2) in kwargs.items():
+        exprs = [_as_expression(e) for e in expressions]
+        for k, (x1, x2) in ranges.items():
             if x1 is None and x2 is None:
                 msg = f"Both range values are None for key {k}!"
                 raise ValueError(msg)
 
-            if x1 is None:
-                mask &= self[k] < x2
+            def value(x: Any, k: str = k) -> Any:
+                # Quantity bounds in the column's units; a missing unit raises
+                if k in self.units or hasattr(x, "unit"):
+                    return u.Quantity(x).to_value(self.units.get(k, u.one))
+                return x
 
-            elif x2 is None:
-                mask &= self[k] >= x1
+            if x1 is not None:
+                exprs.append(pc.field(k) >= value(x1))
+            if x2 is not None:
+                exprs.append(pc.field(k) < value(x2))
 
-            else:
-                mask &= (self[k] >= x1) & (self[k] < x2)
+        expr = functools.reduce(operator.and_, exprs) if exprs else None
 
-        return self[mask]
+        if self.is_lazy:
+            data = self.data if expr is None else self.data.filter(expr)
+            return self.__class__(data, columns=self._columns, **self._extra_kw)
+
+        if expr is None:
+            return self[:]
+
+        # In memory: evaluate the expression with pyarrow on the plain columns
+        cols = {  # pyarrow needs native byte order (FITS data are big-endian)
+            c: np.asarray(col, dtype=col.dtype.newbyteorder("="))
+            for c in self.colnames
+            if isinstance(col := self.data[c], Column)
+            and col.ndim == 1
+            and col.dtype.kind != "O"
+        }
+        cols["__row"] = np.arange(len(self))
+        rows = pa.table(cols).filter(expr)["__row"].to_numpy()
+        return self[rows]
 
     ##########################################################################
     # Epoch data and spectra
