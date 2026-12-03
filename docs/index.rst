@@ -80,17 +80,27 @@ From *Gaia* DR4 parquet tables
 
 *Gaia* DR4 tables can also be distributed as directories of Hive-partitioned parquet
 files (``<Table>/data/region=<cell>/sector_<...>/*.parquet``). Pass the table directory
-(or a single parquet file) to :class:`~pyia.GaiaData`. Use ``columns`` and ``filters``
-(see :func:`pyia.read_parquet`) to avoid loading the full table, e.g., to keep only
-sources with reliable astrometry in one region::
+(or a single parquet file) to :class:`~pyia.GaiaData`. This doesn't read any data yet:
+``g.data`` is a lazy :class:`pyarrow.dataset.Dataset` (see :func:`pyia.io.open_dataset`),
+and ``filters`` and :meth:`~pyia.GaiaData.filter` only narrow down the rows to read. The
+selected rows are loaded into memory once, the first time values are needed (e.g.,
+``g.ra`` or ``g.get_skycoord()``), or when you call :meth:`~pyia.GaiaData.load`. Use
+``columns`` to load only the columns you need, since DR4 tables are wide. For example, to
+keep only sources with reliable astrometry in one region::
 
     >>> g = pyia.GaiaData(
     ...     "path/to/GaiaSource",
+    ...     columns=["source_id", "ra", "dec", "parallax", "pmra", "pmdec"],
     ...     filters=[("region", "==", "021"), ("unreliable_astrometry", "==", False)],
     ... )  # doctest: +SKIP
+    >>> g = g.filter(parallax=(0.5 * u.mas, None))  # doctest: +SKIP
+    >>> g.is_lazy  # doctest: +SKIP
+    True
+    >>> g.load()  # doctest: +SKIP
 
-Note that rows that came from non-single-star solutions can have a null
-``unreliable_astrometry`` flag, and comparisons in ``filters`` exclude nulls.
+Filtering on ``region`` only reads that region's files. Note that rows that came from
+non-single-star solutions can have a null ``unreliable_astrometry`` flag, and
+comparisons in filters exclude nulls.
 
 All of the large DR4 tables share the same ``region`` partitions, which are HEALPix
 tiles that can be computed from ``source_id``. Epoch data and spectra for the sources in
@@ -208,7 +218,8 @@ motion in right ascension::
     >>> g.pmra[:4] # doctest: +FLOAT_CMP
     <Quantity [ 2.54902781, -2.60680601, -1.72970386, -3.5660617 ] mas / yr>
 
-The data is stored internally as an Astropy :class:`~astropy.table.Table` instance. You
+The data is stored internally as an Astropy :class:`~astropy.table.Table` instance (or,
+for parquet input, as a lazy :class:`pyarrow.dataset.Dataset` until it is loaded). You
 can access this table directly using the ``.data`` attribute::
 
     >>> type(g.data)
@@ -231,6 +242,17 @@ between 5 mas/yr and 10 mas/yr::
 
     >>> g.filter(parallax=(None, 0.5*u.mas), pmra=[5, 10] * u.mas/u.yr)
     <GaiaData: 10 rows>
+
+:meth:`~pyia.GaiaData.filter` also takes :mod:`pyarrow.compute` expressions, or lists of
+``(column, operator, value)`` tuples, with values in the units the columns are stored
+in::
+
+    >>> import pyarrow.compute as pc
+    >>> g.filter(pc.field("parallax") < 0.5, pmra=[5, 10] * u.mas/u.yr)
+    <GaiaData: 10 rows>
+
+For lazy (parquet) data, filtering doesn't read anything: it returns a new lazy
+:class:`~pyia.GaiaData` with the combined row selection.
 
 
 Dealing with negative parallaxes

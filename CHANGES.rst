@@ -14,6 +14,12 @@ Breaking changes
 
 - ``pyarrow`` and ``specutils`` are now required dependencies.
 
+- ``GaiaData`` opens parquet files, directories, and DR4 tables lazily: ``.data`` is a
+  ``pyarrow.dataset.Dataset`` (not an astropy ``Table``) until the first time values
+  are needed, which loads the selected rows and columns once, in place. Call
+  ``GaiaData.load()`` first if you use ``.data`` directly. ``len()`` of lazy data counts
+  rows without loading them. Reads with ``source_id=`` are not lazy.
+
 - The ``pyia[optional]`` extra was removed. Install ``astroquery`` or ``dustmaps``
   directly if you need them.
 
@@ -24,6 +30,17 @@ New features
   parquet files and Hive-partitioned DR4 table directories (with ``columns``,
   ``filters``, and region-pruned ``source_id`` selection), and ``from_source_id()``
   supports DR3 to DR4.
+
+- ``GaiaData`` accepts a ``pyarrow.Table`` or ``pyarrow.dataset.Dataset``, and has new
+  ``load()``, ``colnames``, and ``is_lazy`` members. ``pyia.io.open_dataset()`` opens a
+  parquet file, directory, or DR4 table as a lazy ``Dataset``.
+
+- ``GaiaData.filter()`` also takes ``pyarrow.compute`` expressions or DNF lists of
+  ``(column, op, value)`` tuples, for in-memory and lazy data. On lazy data, filtering
+  doesn't read anything.
+
+- DR4 tables are opened from their ``_MD5SUM.txt`` file lists instead of a listing of
+  the whole table, and filtering on ``region`` only reads that region's files.
 
 - Added ``GaiaData.get_timeseries()`` (epoch photometry or radial velocities as
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
