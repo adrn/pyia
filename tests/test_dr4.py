@@ -5,6 +5,7 @@ import pathlib
 import astropy.units as u
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 from astropy.table import Table
@@ -127,6 +128,16 @@ def test_read_gaia_source(dr4):
     # GaiaData methods work on parquet-loaded data
     gd.get_cov()
     assert len(gd.get_skycoord(distance=False)) == len(gd)
+
+
+def test_open_dataset_region_pruning(dr4):
+    root, src = dr4
+    r = region_of(int(src["source_id"][0]))
+    dset = pyia.io.open_dataset(root / "GaiaSource")
+    # Fragments carry their region, so a region filter skips other regions' files
+    frags = list(dset.get_fragments(filter=pc.field("region") == r))
+    assert 0 < len(frags) < len(list(dset.get_fragments()))
+    assert all(f"region={r}/" in f.path for f in frags)
 
 
 def test_read_by_source_id(dr4):
