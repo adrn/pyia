@@ -32,14 +32,21 @@ The documentation for `pyia` is hosted on [Read the Docs](http://pyia.rtfd.io).
 
 [![PyPI version][pypi-version]][pypi-link]
 
-The recommended way to install `pyia` is using `pip` to install the latest
-development version:
+The recommended way to install `pyia` is to install the latest development
+version with `pip` or [uv](https://docs.astral.sh/uv/):
 
     pip install git+https://github.com/adrn/pyia
+    uv add git+https://github.com/adrn/pyia
 
 or, to install the latest stable version:
 
     pip install pyia
+    uv add pyia
+
+`pyia` requires Python 3.12 or later. Install `astroquery` (for Gaia archive
+queries) and `dustmaps` (for extinction) separately if you need them, e.g.,
+`uv add pyia astroquery dustmaps`. For development, run `uv sync --all-groups`
+(see [CONTRIBUTING](.github/CONTRIBUTING.md)).
 
 See the
 [installation instructions](https://pyia.readthedocs.io/en/latest/#installation)

@@ -32,14 +32,33 @@ features provided by this package:
 Installation
 ============
 
-Install :mod:`pyia` with ``pip``. We recommend installing the latest version from GitHub
-directly with::
+Install :mod:`pyia` with ``pip`` or `uv <https://docs.astral.sh/uv/>`_. We recommend
+installing the latest version from GitHub directly with::
 
     pip install git+https://github.com/adrn/pyia
 
-To install the latest stable version instead, use::
+or, with uv, add it to your project with::
 
-    pip install pyia
+    uv add git+https://github.com/adrn/pyia
+
+To install the latest stable version instead, use ``pip install pyia``, ``uv add pyia``,
+or ``uv pip install pyia`` (to install into the active environment without a uv
+project).
+
+:mod:`pyia` requires Python 3.12 or later. A few features need packages that are not
+installed with :mod:`pyia`: ``astroquery`` for queries to the *Gaia* archive
+(:meth:`~pyia.GaiaData.from_query` and :meth:`~pyia.GaiaData.from_source_id`), and
+``dustmaps`` for extinction (:meth:`~pyia.GaiaData.get_ebv` and the methods that use it).
+Install them alongside :mod:`pyia` if you need them, e.g.::
+
+    uv add pyia astroquery dustmaps
+
+``dustmaps`` also needs the dust map files, which it downloads separately (see the
+`dustmaps documentation <https://dustmaps.readthedocs.io>`_).
+
+To work on :mod:`pyia` itself, see the `contributing guide
+<https://github.com/adrn/pyia/blob/main/.github/CONTRIBUTING.md>`_ (``uv sync
+--all-groups`` sets up a development environment).
 
 
 Quickstart
