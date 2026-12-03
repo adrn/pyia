@@ -41,7 +41,8 @@ or, to install the latest stable version:
 
     pip install pyia
 
-See the [installation instructions](http://pyia.rtfd.io/en/latest/install.html)
+See the
+[installation instructions](https://pyia.readthedocs.io/en/latest/#installation)
 in the [documentation](http://pyia.rtfd.io) for more information.
 
 ## Attribution

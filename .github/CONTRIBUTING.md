@@ -3,46 +3,13 @@ description of best practices for developing scientific packages.
 
 [spc-dev-intro]: https://learn.scientific-python.org/development/
 
-# Quick development
+# Setting up a development environment
 
-The fastest way to start with development is to use nox. If you don't have nox,
-you can use `pipx run nox` to run it without installing, or `pipx install nox`.
-If you don't have pipx (pip for applications), then you can install with
-`pip install pipx` (the only case were installing an application with regular
-pip is reasonable). If you use macOS, then pipx and nox are both in brew, use
-`brew install pipx nox`.
-
-To use, run `nox`. This will lint and test using every installed version of
-Python on your system, skipping ones that are not installed. You can also run
-specific jobs:
-
-```console
-$ nox -s lint  # Lint only
-$ nox -s tests  # Python tests
-$ nox -s docs -- serve  # Build and serve the docs
-$ nox -s build  # Make an SDist and wheel
-```
-
-Nox handles everything for you, including setting up an temporary virtual
-environment for each run.
-
-# Setting up a development environment manually
-
-You can set up a development environment by running:
+This project uses [uv](https://docs.astral.sh/uv/). To create a virtual
+environment with the package and all development dependencies, run:
 
 ```bash
-python3 -m venv .venv
-source ./.venv/bin/activate
-pip install -v -e .[dev]
-```
-
-If you have the
-[Python Launcher for Unix](https://github.com/brettcannon/python-launcher), you
-can instead do:
-
-```bash
-py -m venv .venv
-py -m install -v -e .[dev]
+uv sync --all-groups
 ```
 
 # Post setup
@@ -51,19 +18,20 @@ You should prepare pre-commit, which will help you by checking that commits pass
 required checks:
 
 ```bash
-pip install pre-commit # or brew install pre-commit on macOS
+uv tool install pre-commit # pre-commit and ruff are global tools, not project deps
 pre-commit install # Will install a pre-commit hook into the git repo
 ```
 
 You can also/alternatively run `pre-commit run` (changes only) or
-`pre-commit run --all-files` to check even without installing the hook.
+`pre-commit run --all-files` to check even without installing the hook. To run
+ruff directly, use `uvx ruff check .` and `uvx ruff format .`.
 
 # Testing
 
 Use pytest to run the unit checks:
 
 ```bash
-pytest
+uv run pytest
 ```
 
 # Coverage
@@ -71,7 +39,7 @@ pytest
 Use pytest-cov to generate coverage reports:
 
 ```bash
-pytest --cov=pyia
+uv run pytest --cov=pyia
 ```
 
 # Building docs
@@ -79,23 +47,14 @@ pytest --cov=pyia
 You can build the docs using:
 
 ```bash
-nox -s docs
+uv run --group docs sphinx-build -b html docs docs/_build/html
 ```
 
-You can see a preview with:
+and then open `docs/_build/html/index.html` in a browser.
 
-```bash
-nox -s docs -- serve
-```
+# Releasing
 
-# Pre-commit
-
-This project uses pre-commit for all style checking. While you can run it with
-nox, this is such an important tool that it deserves to be installed on its own.
-Install pre-commit and run:
-
-```bash
-pre-commit run -a
-```
-
-to check all files.
+Versions come from git tags (via hatch-vcs). To release, add the date to the
+version's heading in `CHANGES.rst`, then publish a GitHub release with a new tag
+(e.g., `vX.Y.Z`) on `main`. The CD workflow builds the package and uploads it to
+PyPI.

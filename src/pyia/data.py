@@ -1021,8 +1021,6 @@ class GaiaData:
     def get_rvs_spectra(self, data: Table | str | pathlib.Path, **kwargs: Any) -> Any:
         """Get RVS spectra (mean or epoch) for the sources in this object.
 
-        This requires the `specutils <https://specutils.readthedocs.io>`_ package.
-
         Parameters
         ----------
         data
@@ -1038,14 +1036,7 @@ class GaiaData:
             One spectrum per row of the input table. The other (non-flux) columns
             of each row are in ``meta["table"]``.
         """
-        try:
-            from specutils import Spectrum
-        except ImportError as err:
-            msg = (
-                "Failed to import specutils. To use get_rvs_spectra(), you must first "
-                "install specutils, e.g., with pip: \n\tpip install specutils"
-            )
-            raise ImportError(msg) from err
+        from specutils import Spectrum  # imported here to keep `import pyia` fast
 
         tbl = self._read_matched(data, **kwargs)
         flux = np.asarray(tbl["flux"], dtype=float)

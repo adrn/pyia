@@ -1,19 +1,46 @@
-1.4 (unreleased)
-================
+2.0.0 (unreleased)
+==================
 
-- Added a new ``GaiaData.filter()`` method to enable filtering based on column
-  names and value ranges.
+Breaking changes
+----------------
+
+- The default data release is now DR4. ``GaiaData.get_skycoord()`` now assumes a
+  reference epoch of J2017.5 (was J2016.0) for tables without a ``ref_epoch``
+  column, and ``GaiaData.from_source_id()`` queries DR4 by default. Pass
+  ``ref_epoch``, ``source_id_dr``, or ``data_dr`` explicitly to keep the old
+  behavior.
+
+- Python 3.12 or later is now required.
+
+- ``pyarrow`` and ``specutils`` are now required dependencies.
+
+- The ``pyia[optional]`` extra was removed. Install ``astroquery`` or ``dustmaps``
+  directly if you need them.
+
+New features
+------------
 
 - Added support for Gaia DR4: ``GaiaData`` and the new ``pyia.read_parquet()`` read
   parquet files and Hive-partitioned DR4 table directories (with ``columns``,
-  ``filters``, and region-pruned ``source_id`` selection). The default data release is
-  now DR4 (reference epoch J2017.5), and ``from_source_id()`` supports DR3 to DR4.
+  ``filters``, and region-pruned ``source_id`` selection), and ``from_source_id()``
+  supports DR3 to DR4.
 
 - Added ``GaiaData.get_timeseries()`` (epoch photometry or radial velocities as
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
   specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.
 
-- ``pyarrow`` is now a required dependency.
+
+1.4.1 (2024-02-13)
+==================
+
+- ``dustmaps`` is now an optional dependency.
+
+
+1.4 (2023-12-31)
+================
+
+- Added a new ``GaiaData.filter()`` method to enable filtering based on column
+  names and value ranges.
 
 
 1.3 (2021-07-01)
