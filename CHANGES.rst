@@ -42,6 +42,9 @@ New features
 - DR4 tables are opened from their ``_MD5SUM.txt`` file lists instead of a listing of
   the whole table, and filtering on ``region`` only reads that region's files.
 
+- The documentation is split into pages, with a new guide to reading *Gaia* DR4
+  parquet tables, and the API pages list each class's methods in the sidebar.
+
 - Added ``GaiaData.get_timeseries()`` (epoch photometry or radial velocities as
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
   specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.

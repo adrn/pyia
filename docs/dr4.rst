@@ -1,0 +1,352 @@
+.. _dr4:
+
+Gaia DR4 parquet data
+=====================
+
+The *Gaia* DR4 bulk download is a set of parquet tables. :mod:`pyia` reads them from a
+local copy of the download (or a mirror of it), using the way the tables are laid out on
+disk to read only the files it needs. Column units are read from the metadata stored in
+each parquet file.
+
+The examples on this page use the DR4 table and column names. They aren't run when the
+documentation is built, since the data aren't available there. They assume::
+
+    import astropy.units as u
+    import numpy as np
+    import pyia
+
+
+Setting up
+----------
+
+Each DR4 table is a directory of parquet files, split into the same 1788 sky regions
+(``region=<cell>``) for all source-level tables::
+
+    <root>/<Group>/<Table>/data/region=<cell>/sector_<NNN>/<Table>_<cell>_<NNN>_<NNN>.parquet
+    <root>/<Group>/<Table>/_MD5SUM.txt
+
+Tell :mod:`pyia` where the root of the download is, either with the ``PYIA_DR4_ROOT``
+environment variable or in Python:
+
+.. code-block:: python
+
+    pyia.io.set_dr4_root("/path/to/gaia/dr4")
+
+You can then refer to tables by their archive names, which are the snake_case versions
+of the directory names. :func:`pyia.io.list_tables` lists them:
+
+.. code-block:: python
+
+    tables = pyia.io.list_tables()
+    tables["epoch_photometry"]  # PosixPath('/path/to/gaia/dr4/Photometry/EpochPhotometry')
+
+Anywhere a table is expected, you can also pass the path to a table directory, a path
+relative to the root (``"Photometry/EpochPhotometry"``), or a single parquet file.
+
+The regions are nested HEALPix tiles (levels 2 to 6), and the region that holds a source
+can be computed from its ``source_id``:
+
+.. code-block:: python
+
+    pyia.io.region_of(5821466159821506816)  # 'A0121'
+    pyia.io.region_names(source_ids)  # the sorted, unique regions that hold these sources
+    pyia.io.regions()  # all 1788 region names
+
+
+Looking up sources by ``source_id``
+-----------------------------------
+
+The fastest way to get data for a list of sources is to pass their ``source_id`` values.
+This gives an in-memory :class:`~pyia.GaiaData` with all of the ``gaia_source`` columns:
+
+.. code-block:: python
+
+    source_ids = [5821466159821506816, 4295806720, 38655544960]
+    g = pyia.GaiaData("gaia_source", source_id=source_ids)
+    g.parallax, g.pmra  # Quantity arrays
+    c = g.get_skycoord()
+
+Rows from any table keyed by ``source_id`` can be read with :func:`pyia.io.read_table`
+(also available as ``pyia.read_table``). It returns an :class:`~astropy.table.Table` with
+units, with null values masked, and with the ``source_id`` column always included. Use
+``columns`` to read only what you need:
+
+.. code-block:: python
+
+    phot = pyia.io.read_table(
+        "epoch_photometry",
+        source_id=source_ids,
+        columns=["transit_id", "g_obs_time", "g_flux", "g_flux_error"],
+    )
+    flags = pyia.io.read_table(
+        "all_source_flags",
+        source_id=source_ids,
+        columns=["has_epoch_photometry", "has_epoch_rv", "has_epoch_astrometry"],
+    )
+
+Pass ``filters`` to also select rows (see :ref:`dr4-filters`), or ``as_arrow=True`` to get
+a :class:`pyarrow.Table` without the conversion to an Astropy table.
+
+This is fast because :mod:`pyia` computes the region of each source from its
+``source_id`` and opens only those regions' directories. The files within a region are
+sorted by ``source_id``, so the files that hold the sources are found by bisecting on the
+``source_id`` ranges stored in the file metadata, and each is read with a short
+``source_id`` filter. Up to ``workers`` regions (8 by default) are read at once.
+
+
+Selecting sources from a large table
+------------------------------------
+
+Without ``source_id``, :class:`~pyia.GaiaData` opens a table *lazily*: nothing is read
+until values are needed, and :meth:`~pyia.GaiaData.filter` only narrows down the rows to
+read. ``g.data`` is then a :class:`pyarrow.dataset.Dataset`. DR4 tables are wide, so use
+``columns`` to read only the columns you need:
+
+.. code-block:: python
+
+    import pyarrow.compute as pc
+
+    g = pyia.GaiaData(
+        "gaia_source",
+        columns=[
+            "source_id",
+            "ra",
+            "dec",
+            "parallax",
+            "parallax_error",
+            "pmra",
+            "pmdec",
+            "phot_g_mean_mag",
+            "astrometric_gof_al",
+        ],
+    )
+    g.is_lazy  # True
+
+    nearby = g.filter(
+        pc.field("astrometric_gof_al") < 3,  # values in the units the column is stored in
+        parallax=(10 * u.mas, None),  # (min, max) ranges, with units
+    )
+    len(nearby)  # counts the selected rows without loading them
+    c = nearby.skycoord  # the first access to values loads the selected rows, once
+
+:meth:`~pyia.GaiaData.load` loads the selected rows explicitly. After loading,
+``nearby.data`` is an :class:`~astropy.table.Table`, and ``nearby`` works like any other
+:class:`~pyia.GaiaData`.
+
+A filter on any column other than ``region`` reads that column from every file of the
+table, which is a full pass over a table with billions of rows. To work on part of the
+sky, filter on ``region`` first: only those regions' files are read.
+
+.. code-block:: python
+
+    g = pyia.GaiaData(
+        "gaia_source",
+        columns=["source_id", "ra", "dec", "parallax", "pmra", "pmdec"],
+        filters=[("region", "in", ["021", "022"])],
+    )
+
+.. _dr4-filters:
+
+Filters
+^^^^^^^
+
+``filters`` (when creating a :class:`~pyia.GaiaData` or reading a table) and the
+positional arguments of :meth:`~pyia.GaiaData.filter` accept either a
+:mod:`pyarrow.compute` expression or a list of ``(column, operator, value)`` tuples,
+which are combined with "and":
+
+.. code-block:: python
+
+    filters = [("phot_g_mean_mag", "<", 15), ("unreliable_astrometry", "==", False)]
+    filters = (pc.field("phot_g_mean_mag") < 15) & ~pc.field("unreliable_astrometry")
+
+Comparisons drop rows where the column is null. For example, rows from non-single-star
+solutions can have a null ``unreliable_astrometry`` flag. To keep those rows, say so
+explicitly:
+
+.. code-block:: python
+
+    flag = pc.field("unreliable_astrometry")
+    good = g.filter(flag.is_null() | ~flag)
+
+
+Light curves from epoch photometry
+----------------------------------
+
+:meth:`~pyia.GaiaData.get_timeseries` reads the epoch table rows for the sources in a
+:class:`~pyia.GaiaData` (using the fast ``source_id`` lookup) and returns a dictionary
+of :class:`~astropy.timeseries.TimeSeries` objects, keyed by ``source_id`` and sorted by
+time. Times are converted from *Gaia*'s barycentric JD (TCB) − 2455197.5 days with
+:func:`pyia.gaia_time`:
+
+.. code-block:: python
+
+    import matplotlib.pyplot as plt
+
+    g = pyia.GaiaData("gaia_source", source_id=source_ids)
+    lcs = g.get_timeseries(
+        "epoch_photometry", columns=["g_obs_time", "g_flux", "g_flux_error"]
+    )
+    ts = lcs[source_ids[0]]
+
+    fig, ax = plt.subplots()
+    ax.errorbar(
+        ts.time.jd, ts["g_flux"].value, ts["g_flux_error"].value, ls="none", marker="o"
+    )
+    ax.set(xlabel="BJD (TCB) [day]", ylabel=f"G flux [{ts['g_flux'].unit}]")
+
+Rows with a null time are dropped. For BP or RP light curves, pass
+``time_colname="bp_obs_time"`` (or ``"rp_obs_time"``) and the corresponding flux columns.
+DR4 gives no magnitude uncertainties, so work with fluxes where you need errors.
+
+To convert a time column yourself, e.g. from a table read with
+:func:`pyia.io.read_table`, use ``pyia.gaia_time(phot["g_obs_time"])``.
+
+
+Epoch radial velocities
+-----------------------
+
+Epoch radial velocities are also returned as time series. Their time column is
+``obs_time_rv``:
+
+.. code-block:: python
+
+    rvs = g.get_timeseries(
+        "rvs_epoch_parameters_single",
+        time_colname="obs_time_rv",
+        columns=["obs_time_rv", "radial_velocity", "radial_velocity_error"],
+    )
+    ts = rvs[source_ids[0]]
+    ts["radial_velocity"]  # Quantity, km / s
+
+Only some sources have epoch radial velocities: check ``has_epoch_rv`` in
+``all_source_flags``.
+
+
+RVS spectra
+-----------
+
+:meth:`~pyia.GaiaData.get_rvs_spectra` returns RVS spectra as one ``specutils``
+``Spectrum`` with one spectrum per row, sampled on the fixed DR4 wavelength grid
+``pyia.RVS_WAVELENGTH`` (846 to 870 nm, 961 pixels). The other columns of the table
+are in ``meta["table"]``, in the same order as the spectra:
+
+.. code-block:: python
+
+    spec = g.get_rvs_spectra("rvs_mean_spectrum")
+    spec.flux.shape  # (number of spectra, 961)
+    ids = spec.meta["table"]["source_id"]
+
+    fig, ax = plt.subplots()
+    ax.plot(spec.spectral_axis.to_value(u.nm), spec.flux[0])
+    ax.set(xlabel="wavelength [nm]", ylabel="normalized flux", title=str(ids[0]))
+
+The mean spectra are normalized, so their flux is dimensionless.
+
+
+Epoch astrometry
+----------------
+
+``epoch_astrometry`` has one row per field-of-view transit, and several columns are
+arrays with one value per CCD (10 per transit). These are read as 2D columns:
+
+.. code-block:: python
+
+    ep = pyia.io.read_table(
+        "epoch_astrometry",
+        source_id=source_ids,
+        columns=[
+            "transit_id",
+            "obs_time_tcb",
+            "scan_pos_angle",
+            "parallax_factor_al",
+            "centroid_pos_al",
+            "centroid_pos_error_al",
+        ],
+    )
+    ep["centroid_pos_al"].shape  # (number of transits, 10)
+
+``obs_time_tcb`` is the time of each CCD observation at *Gaia* (not barycentric), as an
+integer number of nanoseconds since J2010.0 (TCB). J2010.0 is the same zero point that
+:func:`pyia.gaia_time` uses, so:
+
+.. code-block:: python
+
+    t = pyia.gaia_time(ep["obs_time_tcb"] / 86400e9)  # shape (number of transits, 10)
+
+``obs_time_bary_corr`` holds the barycentric correction (in nanoseconds) for each
+transit. The table is very large (about 30 KB per source), so select the columns you
+need.
+
+
+Passes over whole tables
+------------------------
+
+All source-level tables share the same regions, so a pass over a whole table, or a join
+of two tables on ``source_id``, can be done one region at a time with
+:func:`pyia.io.read_region`. For example, to find the bright sources that have epoch
+radial velocities:
+
+.. code-block:: python
+
+    import pyarrow as pa
+
+    parts = []
+    for region in pyia.io.regions():
+        src = pyia.io.read_region(
+            "gaia_source",
+            region,
+            columns=["source_id", "phot_g_mean_mag"],
+            filters=[("phot_g_mean_mag", "<", 12)],
+            as_arrow=True,
+        )
+        flags = pyia.io.read_region(
+            "all_source_flags",
+            region,
+            columns=["source_id", "has_epoch_rv"],
+            filters=[("has_epoch_rv", "==", True)],
+            as_arrow=True,
+        )
+        parts.append(src.join(flags, "source_id", join_type="inner"))
+    bright_with_rvs = pa.concat_tables(parts)
+
+:func:`pyia.io.read_region` raises a :class:`FileNotFoundError` if a table has no files
+in a region. Each region is independent, so a pass like this can also be split over
+processes or jobs, for example with :mod:`concurrent.futures`.
+
+
+Using pyarrow (or other tools) directly
+---------------------------------------
+
+:func:`pyia.io.open_dataset` opens a table as a :class:`pyarrow.dataset.Dataset`, with the
+files listed from the table's ``_MD5SUM.txt`` (it never lists the whole directory tree)
+and ``region`` as a string column. You can then use the pyarrow dataset API, for example
+to stream through a table in batches without loading it all at once:
+
+.. code-block:: python
+
+    dset = pyia.io.open_dataset("epoch_photometry", filters=[("region", "==", "021")])
+    dset.count_rows()
+    for batch in dset.to_batches(columns=["source_id", "g_obs_time", "g_flux"]):
+        ...  # a pyarrow.RecordBatch
+
+Other tools that read pyarrow datasets can use ``dset`` too, and
+``pyia.GaiaData(dset)`` wraps it as a lazy :class:`~pyia.GaiaData`.
+
+
+Performance tips
+----------------
+
+* Selecting by ``source_id`` (``GaiaData(..., source_id=...)``,
+  :func:`pyia.io.read_table`, :meth:`~pyia.GaiaData.get_timeseries`,
+  :meth:`~pyia.GaiaData.get_rvs_spectra`) only opens the files that hold those sources.
+  Don't filter a whole table on ``source_id`` instead (e.g.,
+  ``g.filter(pc.field("source_id").isin(ids))``): that opens every file of the table.
+* A filter on ``region`` only reads that region's files. Any other filter on a whole
+  table reads its columns from every file.
+* Pass ``columns``: DR4 tables are wide, and the epoch tables have array columns.
+* Use ``as_arrow=True`` with :func:`pyia.io.read_table` and :func:`pyia.io.read_region`
+  when you don't need units or an Astropy table.
+* In a :class:`~pyia.GaiaData`, null values are filled when you access a column (NaN
+  for floats, -1 for signed and 0 for unsigned integers, ``False`` for booleans, and
+  empty strings). Tables from :func:`pyia.io.read_table` keep them masked.
