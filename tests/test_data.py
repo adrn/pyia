@@ -11,6 +11,7 @@ import pytest
 # Third-party
 from astropy.io import fits
 from astropy.table import Table
+from astropy.time import TimeDelta
 from astropy.utils.data import get_pkg_data_filename
 
 # Project
@@ -388,3 +389,28 @@ def test_ref_epoch_tcb():
     c = GaiaData(tbl.copy()).get_skycoord(distance=False, ref_epoch=2016.0)
     assert c.obstime.scale == "tcb"
     assert c.obstime.jyear == 2016.0
+
+
+def test_time_since_ref_epoch():
+    # J2017.5 (DR4) is 2739.375 days after J2010.0, the zero point of Gaia epoch times
+    g = GaiaData(Table({"g_obs_time": [2739.375, 2740.375] * u.day}))
+    dt = g.get_time_since_ref_epoch()
+    assert isinstance(dt, TimeDelta)
+    assert u.allclose(dt.to(u.day), [0, 1] * u.day)
+
+    # obs_time_tcb: per-CCD ns since J2010.0, with or without a unit on the column
+    ns = np.array([[0, 86_400 * 10**9]] * 3)
+    for col in (ns * u.ns, ns):
+        g = GaiaData(Table({"obs_time_tcb": col}))
+        dt = g.get_time_since_ref_epoch("obs_time_tcb")
+        assert dt.shape == (3, 2)
+        assert u.allclose(dt[0].to(u.day), [-2739.375, -2738.375] * u.day)
+
+    # The table's ref_epoch column wins, as in get_skycoord(); else ref_epoch=...
+    tbl = Table({"obs_time_rv": [2191.5] * u.day, "ref_epoch": [2016.0] * u.yr})
+    assert u.allclose(GaiaData(tbl).get_time_since_ref_epoch().to(u.day), 0 * u.day)
+    g = GaiaData(Table({"obs_time_rv": [2191.5] * u.day}))
+    assert u.allclose(g.get_time_since_ref_epoch(ref_epoch=2016.0).to(u.day), 0 * u.day)
+
+    with pytest.raises(ValueError, match="time column"):
+        GaiaData(Table({"ra": [1.0] * u.deg})).get_time_since_ref_epoch()

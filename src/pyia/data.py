@@ -18,7 +18,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from astropy.nddata import StdDevUncertainty
 from astropy.table import Column, Table
-from astropy.time import Time
+from astropy.time import Time, TimeDelta
 from astropy.timeseries import TimeSeries
 
 from pyia.extinction import get_ext_dr2_Babusiaux
@@ -94,6 +94,16 @@ REF_EPOCH = {
     "DR4": Time(2017.5, format="jyear", scale="tcb"),
 }
 LATEST_RELEASE = "DR4"
+
+# Time columns of the DR4 epoch tables, in the order get_time_since_ref_epoch() looks
+# for them. All count from J2010.0 (TCB): obs_time_tcb in ns, the others in days.
+_EPOCH_TIME_COLNAMES = (
+    "g_obs_time",
+    "bp_obs_time",
+    "rp_obs_time",
+    "obs_time_rv",
+    "obs_time_tcb",
+)
 
 # DR4 RVS spectra (mean and epoch) are sampled on this fixed wavelength grid
 RVS_WAVELENGTH = (846.0 + 0.025 * np.arange(961)) * u.nm
@@ -963,13 +973,7 @@ class GaiaData:
         if self._has_rv:
             kw["radial_velocity"] = self.get_radial_velocity()
 
-        # Reference epoch (Gaia's are Julian years in TCB)
-        if "ref_epoch" in self.colnames:
-            obstime = Time(self.ref_epoch.value, format="jyear", scale="tcb")
-        else:
-            obstime = Time(ref_epoch, format="jyear", scale="tcb")
-
-        kw["obstime"] = obstime
+        kw["obstime"] = self._ref_epoch_time(ref_epoch)
 
         if radial_velocity is not False and radial_velocity is not None:
             if isinstance(radial_velocity, str):
@@ -993,6 +997,59 @@ class GaiaData:
         self._cache["coord_opts"] = _coord_opts
 
         return self._cache["coord"]
+
+    def _ref_epoch_time(self, ref_epoch: float | Time) -> Time:
+        """The table's ref_epoch column, or else ref_epoch, as a TCB Time (Gaia's
+        reference epochs are Julian years in TCB)."""
+        if "ref_epoch" in self.colnames:
+            return Time(self.ref_epoch.value, format="jyear", scale="tcb")
+        return Time(ref_epoch, format="jyear", scale="tcb")
+
+    def get_time_since_ref_epoch(
+        self,
+        time_colname: str | None = None,
+        ref_epoch: float | Time = REF_EPOCH[LATEST_RELEASE],
+    ) -> TimeDelta:
+        """Get the time of each observation relative to the reference epoch of the
+        astrometry, for epoch data (e.g., rows of a DR4 epoch table).
+
+        Parameters
+        ----------
+        time_colname
+            The time column, in time since J2010.0 (TCB) as in the DR4 epoch tables
+            (e.g., ``g_obs_time`` or ``obs_time_rv`` in days, or ``obs_time_tcb`` in
+            nanoseconds). The column's unit is used if it has one. Defaults to the first
+            of ``g_obs_time``, ``bp_obs_time``, ``rp_obs_time``, ``obs_time_rv``, and
+            ``obs_time_tcb`` in the table.
+        ref_epoch
+            The reference epoch, as for :meth:`get_skycoord`: only used if the table
+            has no ``ref_epoch`` column. Defaults to the reference epoch of the most
+            recent data release (see ``pyia.REF_EPOCH``).
+
+        Returns
+        -------
+        :class:`~astropy.time.TimeDelta`
+            The time of each observation minus the reference epoch, with the shape of
+            the time column (e.g., ``(n_transits, 10)`` for ``obs_time_tcb``).
+        """
+        if time_colname is None:
+            time_colname = next(
+                (c for c in _EPOCH_TIME_COLNAMES if c in self.colnames), None
+            )
+            if time_colname is None:
+                msg = (
+                    "No time column found: pass time_colname (one of "
+                    f"{', '.join(_EPOCH_TIME_COLNAMES)} is used by default)"
+                )
+                raise ValueError(msg)
+
+        t = getattr(self, time_colname)
+        if getattr(t, "unit", None) is None or t.unit.physical_type != "time":
+            # DR4 conventions for columns without a time unit
+            unit = u.ns if time_colname == "obs_time_tcb" else u.day
+            t = np.asarray(t, dtype=float) * unit
+
+        return gaia_time(t.to_value(u.day)) - self._ref_epoch_time(ref_epoch)
 
     def get_error_samples(
         self,

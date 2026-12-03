@@ -274,6 +274,16 @@ integer number of nanoseconds since J2010.0 (TCB). J2010.0 is the same zero poin
 
     t = pyia.gaia_time(ep["obs_time_tcb"] / 86400e9)  # shape (number of transits, 10)
 
+For fitting the astrometry, you usually want the time relative to the reference epoch
+of the astrometric solution (J2017.5 TCB for DR4, see ``pyia.REF_EPOCH``).
+:meth:`~pyia.GaiaData.get_time_since_ref_epoch` returns it as a
+:class:`~astropy.time.TimeDelta`, for any of the epoch time columns:
+
+.. code-block:: python
+
+    dt = pyia.GaiaData(ep).get_time_since_ref_epoch("obs_time_tcb")
+    dt.to(u.yr)  # shape (number of transits, 10)
+
 ``obs_time_bary_corr`` holds the barycentric correction (in nanoseconds) for each
 transit. The table is very large (about 30 KB per source), so select the columns you
 need.
