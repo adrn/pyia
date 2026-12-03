@@ -255,6 +255,36 @@ def test_gaiadata_from_arrow(dr4):
     assert len(lazy) == np.sum(np.asarray(src["phot_g_mean_mag"]) < 15)
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+def test_null_values(lazy):
+    t = pa.table(
+        {
+            "source_id": [1, 2, 3],
+            "flag": pa.array([True, None, False]),
+            "ival": pa.array([5, None, 7], pa.int64()),
+            "uval": pa.array([5, None, 7], pa.uint8()),
+            "fval": pa.array([1.0, None, 2.0]),
+            "sval": pa.array(["x", None, "z"]),
+        }
+    )
+
+    def make() -> GaiaData:
+        return GaiaData(ds.dataset(t) if lazy else t)
+
+    # Attribute access fills nulls by type
+    g = make()
+    assert np.asarray(g.flag).tolist() == [True, False, False]
+    assert np.asarray(g.ival).tolist() == [5, -1, 7]
+    assert np.asarray(g.uval).tolist() == [5, 0, 7]
+    assert np.isnan(np.asarray(g.fval)[1])
+    assert np.asarray(g.sval).tolist() == ["x", "", "z"]
+
+    # Comparisons in filters drop nulls, the same way for in-memory and lazy data
+    assert np.asarray(make().filter([("flag", "==", False)]).source_id).tolist() == [3]
+    assert np.asarray(make().filter(ival=(None, 6)).source_id).tolist() == [1]
+    assert np.asarray(make().filter(sval=("a", None)).source_id).tolist() == [1, 3]
+
+
 def test_lazy_custom_distance_column(dr4):
     root, _ = dr4
     pa_tbl = read_table(root / "GaiaSource", as_arrow=True)

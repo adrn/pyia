@@ -104,9 +104,9 @@ def gaia_time(t: npt.ArrayLike) -> Time:
     return Time(2455197.5, np.asarray(t, dtype=float), format="jd", scale="tcb")
 
 
-# Mapping from key = dtype chars to value = fill value
-# https://numpy.org/doc/stable/reference/arrays.dtypes.html
-_fill_values = {"i": -1, "u": 0, "f": np.nan, "d": np.nan, "U": "", "S": ""}
+# Fill values for masked (null) entries, keyed by numpy dtype kind
+# https://numpy.org/doc/stable/reference/generated/numpy.dtype.kind.html
+_fill_values = {"i": -1, "u": 0, "f": np.nan, "b": False, "U": "", "S": ""}
 
 
 class GaiaData:
@@ -491,7 +491,7 @@ class GaiaData:
         try:
             coldata = self.data[name]
             if hasattr(coldata, "mask") and coldata.mask is not None:
-                arr = coldata.filled(_fill_values.get(coldata.dtype.char, None))
+                arr = coldata.filled(_fill_values.get(coldata.dtype.kind, None))
             else:
                 arr = coldata
             arr = np.asarray(arr)
@@ -1103,9 +1103,14 @@ class GaiaData:
         if expr is None:
             return self[:]
 
-        # In memory: evaluate the expression with pyarrow on the plain columns
-        cols = {  # pyarrow needs native byte order (FITS data are big-endian)
-            c: np.asarray(col, dtype=col.dtype.newbyteorder("="))
+        # In memory: evaluate the expression with pyarrow on the plain columns, keeping
+        # masked entries null (as in lazy data). pyarrow needs native byte order (FITS
+        # data are big-endian).
+        cols = {
+            c: pa.array(
+                np.asarray(col, dtype=col.dtype.newbyteorder("=")),
+                mask=np.ma.getmaskarray(col),
+            )
             for c in self.colnames
             if isinstance(col := self.data[c], Column)
             and col.ndim == 1

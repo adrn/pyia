@@ -46,6 +46,15 @@ New features
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
   specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.
 
+Bug fixes
+---------
+
+- Null (masked) values in ``GaiaData`` columns are now filled by type: booleans became
+  ``True`` and 64-bit integers ``999999`` before.
+
+- ``GaiaData.filter()`` on in-memory data drops rows with null values in the compared
+  columns, as it does for lazy data.
+
 
 1.4.1 (2024-02-13)
 ==================
