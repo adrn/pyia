@@ -1,4 +1,10 @@
 import importlib.metadata
+import pathlib
+import shutil
+
+# sphinx-automodapi doesn't rewrite API stubs that already exist, so remove them to
+# keep the API pages in sync with the code (as `make clean` does)
+shutil.rmtree(pathlib.Path(__file__).parent / "api", ignore_errors=True)
 
 project = "pyia"
 copyright = "2023, Adrian Price-Whelan"
@@ -27,6 +33,10 @@ exclude_patterns = [
 ]
 
 html_theme = "pydata_sphinx_theme"
+html_theme_options = {
+    # Show methods and attributes (nested under their class) in "On this page"
+    "show_toc_level": 2,
+}
 html_static_path = ["_static"]
 html_css_files = [
     "custom.css",

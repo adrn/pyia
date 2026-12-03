@@ -14,6 +14,12 @@ Breaking changes
 
 - ``pyarrow`` and ``specutils`` are now required dependencies.
 
+- ``GaiaData`` opens parquet files, directories, and DR4 tables lazily: ``.data`` is a
+  ``pyarrow.dataset.Dataset`` (not an astropy ``Table``) until the first time values
+  are needed, which loads the selected rows and columns once, in place. Call
+  ``GaiaData.load()`` first if you use ``.data`` directly. ``len()`` of lazy data counts
+  rows without loading them. Reads with ``source_id=`` are not lazy.
+
 - The ``pyia[optional]`` extra was removed. Install ``astroquery`` or ``dustmaps``
   directly if you need them.
 
@@ -25,9 +31,32 @@ New features
   ``filters``, and region-pruned ``source_id`` selection), and ``from_source_id()``
   supports DR3 to DR4.
 
+- ``GaiaData`` accepts a ``pyarrow.Table`` or ``pyarrow.dataset.Dataset``, and has new
+  ``load()``, ``colnames``, and ``is_lazy`` members. ``pyia.io.open_dataset()`` opens a
+  parquet file, directory, or DR4 table as a lazy ``Dataset``.
+
+- ``GaiaData.filter()`` also takes ``pyarrow.compute`` expressions or DNF lists of
+  ``(column, op, value)`` tuples, for in-memory and lazy data. On lazy data, filtering
+  doesn't read anything.
+
+- DR4 tables are opened from their ``_MD5SUM.txt`` file lists instead of a listing of
+  the whole table, and filtering on ``region`` only reads that region's files.
+
+- The documentation is split into pages, with a new guide to reading *Gaia* DR4
+  parquet tables, and the API pages list each class's methods in the sidebar.
+
 - Added ``GaiaData.get_timeseries()`` (epoch photometry or radial velocities as
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
   specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.
+
+Bug fixes
+---------
+
+- Null (masked) values in ``GaiaData`` columns are now filled by type: booleans became
+  ``True`` and 64-bit integers ``999999`` before.
+
+- ``GaiaData.filter()`` on in-memory data drops rows with null values in the compared
+  columns, as it does for lazy data.
 
 
 1.4.1 (2024-02-13)

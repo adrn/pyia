@@ -5,6 +5,7 @@ import warnings
 import astropy.coordinates as coord
 import astropy.units as u
 import numpy as np
+import pyarrow.compute as pc
 import pytest
 
 # Third-party
@@ -247,6 +248,14 @@ def test_filter(filename):
     assert new_g.parallax.min() > 0.5 * u.mas
     assert new_g.parallax.max() < 5 * u.mas
     assert new_g.phot_g_mean_mag.max() < 17.5 * u.mag
+
+    # pyarrow expressions on in-memory data give the same rows, in the same order
+    new_g2 = g.filter(
+        pc.field("parallax") >= 0.5,
+        pc.field("parallax") < 5,
+        phot_g_mean_mag=(None, 17.5 * u.mag),
+    )
+    assert np.all(new_g2.source_id == new_g.source_id)
 
 
 class TestCustomRVDist:

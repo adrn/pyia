@@ -39,6 +39,7 @@ from astropy.utils.data import get_pkg_data_filename
 __all__ = [
     "get_dr4_root",
     "list_tables",
+    "open_dataset",
     "read_parquet",
     "read_region",
     "read_table",
@@ -279,12 +280,14 @@ def table_files(
 # ---- reading ------------------------------------------------------------------------
 
 
-def _footer_units(path: PathLike) -> dict[str, str]:
-    """Column units from the VOTable XML stored in a parquet footer.
+def _footer_units(src: PathLike | pa.Schema) -> dict[str, str]:
+    """Column units from the VOTable XML stored in a parquet footer, given a parquet
+    file or a schema read from one.
 
     Some DR4 footers are malformed XML, so this reads them as plain text.
     """
-    md = pq.read_schema(path).metadata or {}
+    schema = src if isinstance(src, pa.Schema) else pq.read_schema(src)
+    md = schema.metadata or {}
     text = " ".join(v.decode(errors="ignore") for v in md.values())
     units: dict[str, str] = {}
     for attrs in re.findall(r"<FIELD\s([^>]*)>", text):
@@ -331,14 +334,15 @@ def _to_astropy(pa_tbl: pa.Table) -> Table:
 
 
 def _finalize(
-    pa_tbl: pa.Table, unit_file: PathLike | None, as_arrow: bool
+    pa_tbl: pa.Table, unit_source: PathLike | pa.Schema | None, as_arrow: bool
 ) -> Table | pa.Table:
-    """Convert to an astropy Table with units from a parquet footer, unless as_arrow."""
+    """Convert to an astropy Table with units from a parquet footer (a file or its
+    schema), unless as_arrow."""
     if as_arrow:
         return pa_tbl
     tbl = _to_astropy(pa_tbl)
-    if unit_file is not None:
-        for name, unit in _footer_units(unit_file).items():
+    if unit_source is not None:
+        for name, unit in _footer_units(unit_source).items():
             if name in tbl.colnames:
                 tbl[name].unit = u.Unit(unit, format="vounit", parse_strict="silent")
     return tbl
@@ -551,6 +555,42 @@ def read_region(
     return _finalize(pa_tbl, files[0], as_arrow)
 
 
+def open_dataset(path: PathLike, filters: Any = None) -> ds.Dataset:
+    """A lazy :class:`pyarrow.dataset.Dataset` over a parquet file, a directory of
+    parquet files, or a DR4 table (see :func:`table_dir`).
+
+    Nothing is read until the dataset is scanned (e.g., with ``to_table()``). For
+    region-partitioned DR4 tables, the files come from the table's ``_MD5SUM.txt`` (or
+    one listing per region) instead of a crawl of the whole table, and ``region`` is a
+    string column: filtering on it skips the other regions' files.
+
+    Parameters
+    ----------
+    path
+        A parquet file, a directory of parquet files, or a DR4 table name or path.
+    filters
+        Row filter, either a :class:`pyarrow.dataset.Expression` or a list of tuples in
+        the DNF format accepted by :func:`pyarrow.parquet.read_table`. It is applied
+        lazily, with :meth:`pyarrow.dataset.Dataset.filter`.
+    """
+    tdir = table_dir(path)
+    if tdir.is_dir() and _is_partitioned(tdir):
+        dset = ds.dataset(
+            [str(f) for f in table_files(tdir)],
+            format="parquet",
+            partitioning=_REGION_PARTITIONING,
+            partition_base_dir=str(_data_dir(tdir)),
+        )
+    else:
+        dset = ds.dataset(
+            tdir,
+            format="parquet",
+            partitioning=_REGION_PARTITIONING if tdir.is_dir() else None,
+        )
+    expr = _as_expression(filters)
+    return dset if expr is None else dset.filter(expr)
+
+
 def read_parquet(
     path: PathLike,
     columns: list[str] | None = None,
@@ -572,9 +612,8 @@ def read_parquet(
     filters
         Row filter, either a :class:`pyarrow.dataset.Expression` or a list of tuples
         in the DNF format accepted by :func:`pyarrow.parquet.read_table`, e.g.,
-        ``[("unreliable_astrometry", "==", False)]``. Without ``source_id``, filtering
-        on ``region`` still lists every file of the table; use :func:`read_region` to
-        load one region of a large table quickly.
+        ``[("unreliable_astrometry", "==", False)]``. Filtering on ``region`` only
+        reads that region's files.
     source_id
         Only read rows with these source IDs, with :func:`read_table`. Only the
         regions and files that can contain these sources are read, and the
@@ -588,13 +627,8 @@ def read_parquet(
         pa_tbl, unit_file = _read_ids(path, ids, columns, filters)
         return _finalize(pa_tbl, unit_file, as_arrow=False)
 
-    dset = ds.dataset(
-        path,
-        format="parquet",
-        partitioning=_REGION_PARTITIONING if path.is_dir() else None,
-    )
-    pa_tbl = dset.to_table(columns=columns, filter=filters)
-    tbl = _finalize(pa_tbl, dset.files[0] if dset.files else None, as_arrow=False)
+    dset = open_dataset(path, filters)
+    tbl = _finalize(dset.to_table(columns=columns), dset.schema, as_arrow=False)
 
     if "region" in tbl.colnames and np.all(getattr(tbl["region"], "mask", False)):
         del tbl["region"]

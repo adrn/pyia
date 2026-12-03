@@ -5,6 +5,8 @@ import pathlib
 import astropy.units as u
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import pytest
 from astropy.table import Table
@@ -129,6 +131,182 @@ def test_read_gaia_source(dr4):
     assert len(gd.get_skycoord(distance=False)) == len(gd)
 
 
+def test_lazy_gaia_source(dr4):
+    root, src = dr4
+    gd = GaiaData(root / "GaiaSource")
+    dset = gd.data
+    assert isinstance(dset, ds.Dataset)
+
+    # None of these read the data
+    assert "region" in gd.colnames
+    assert "parallax" in dir(gd)
+    assert len(gd) == len(src)
+    assert "lazy" in repr(gd)
+    assert str(gd).split()[0] == "ra"  # a preview of the first rows
+    assert not hasattr(gd, "_repr_html_")
+    assert gd.data is dset
+
+    # The first value access loads the table, once, in place
+    assert set(gd.source_id) == set(src["source_id"])
+    assert not gd.is_lazy
+    assert isinstance(gd.data, Table)
+    assert set(gd.data["region"]) <= set(regions())  # leading zeros kept
+    assert gd.units["pmra"] == u.mas / u.yr  # units from the parquet footer
+
+
+def test_lazy_columns_and_filters(dr4):
+    root, src = dr4
+    cols = ["source_id", "parallax", "phot_g_mean_mag"]
+    gd = GaiaData(
+        root / "GaiaSource", columns=cols, filters=[("phot_g_mean_mag", "<", 15)]
+    )
+    n = np.sum(np.asarray(src["phot_g_mean_mag"]) < 15)
+    assert gd.is_lazy
+    assert gd.colnames == cols
+    assert len(gd) == n
+
+    loaded = gd.load()
+    assert loaded is gd  # loaded in place
+    assert not loaded.is_lazy
+    assert loaded.data.colnames == cols
+    assert len(loaded) == n
+    assert loaded.units["parallax"] == u.mas
+
+    with pytest.raises(TypeError, match="nonsense"):
+        GaiaData(root / "GaiaSource", nonsense=1)
+
+
+def test_lazy_filter_matches_eager(dr4):
+    root, _ = dr4
+    lazy = GaiaData(root / "GaiaSource")
+    eager = GaiaData(root / "GaiaSource").load()
+
+    ranges = {"parallax": (0.5, 5) * u.mas, "phot_g_mean_mag": (None, 15 * u.mag)}
+    lazy_f = lazy.filter(**ranges)
+    assert lazy_f.is_lazy
+    assert lazy.filter().is_lazy
+    assert lazy.is_lazy  # filtering doesn't load
+
+    eager_f = eager.filter(**ranges)
+    assert not eager_f.is_lazy
+    assert len(eager_f) > 0
+    assert set(lazy_f.source_id) == set(eager_f.source_id)
+
+    # Chained filters are ANDed
+    chained = lazy.filter(parallax=(0.5, 5) * u.mas).filter(
+        phot_g_mean_mag=(None, 15 * u.mag)
+    )
+    assert chained.is_lazy
+    assert set(chained.source_id) == set(eager_f.source_id)
+
+
+def test_filter_expressions(dr4):
+    root, src = dr4
+    eager = GaiaData(root / "GaiaSource").load()
+    g = np.asarray(eager.data["phot_g_mean_mag"])
+    expected = set(eager.source_id[g < 15])
+
+    for gd in (GaiaData(root / "GaiaSource"), eager):
+        for f in (pc.field("phot_g_mean_mag") < 15, [("phot_g_mean_mag", "<", 15)]):
+            out = gd.filter(f)
+            assert out.is_lazy == gd.is_lazy
+            assert set(out.source_id) == expected
+
+    # Region (a partition column for lazy data, a string column once loaded)
+    sid = np.asarray(src["source_id"], dtype=np.int64)
+    r = region_of(sid[0])
+    for gd in (GaiaData(root / "GaiaSource"), eager):
+        out = gd.filter(pc.field("region") == r)
+        assert set(out.source_id) == set(sid[region_of(sid) == r])
+
+
+def test_open_dataset_region_pruning(dr4):
+    root, src = dr4
+    r = region_of(int(src["source_id"][0]))
+    dset = pyia.io.open_dataset(root / "GaiaSource")
+    # Fragments carry their region, so a region filter skips other regions' files
+    frags = list(dset.get_fragments(filter=pc.field("region") == r))
+    assert 0 < len(frags) < len(list(dset.get_fragments()))
+    assert all(f"region={r}/" in f.path for f in frags)
+
+
+def test_filter_units(dr4):
+    root, _ = dr4
+    for gd in (GaiaData(root / "GaiaSource"), GaiaData(root / "GaiaSource").load()):
+        a = gd.filter(parallax=(0.5, 5) * u.mas)
+        b = gd.filter(parallax=(0.5e-3, 5e-3) * u.arcsec)
+        assert len(a) > 0
+        assert set(a.source_id) == set(b.source_id)
+        with pytest.raises(u.UnitConversionError):
+            gd.filter(parallax=(0.5, 5))
+
+
+def test_gaiadata_from_arrow(dr4):
+    root, src = dr4
+    pa_tbl = read_table(root / "GaiaSource", as_arrow=True)
+
+    gd = GaiaData(pa_tbl)
+    assert not gd.is_lazy
+    assert len(gd) == len(src)
+    assert gd.units["parallax"] == u.mas
+
+    lazy = GaiaData(ds.dataset(pa_tbl), filters=[("phot_g_mean_mag", "<", 15)])
+    assert lazy.is_lazy
+    assert len(lazy) == np.sum(np.asarray(src["phot_g_mean_mag"]) < 15)
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_null_values(lazy):
+    t = pa.table(
+        {
+            "source_id": [1, 2, 3],
+            "flag": pa.array([True, None, False]),
+            "ival": pa.array([5, None, 7], pa.int64()),
+            "uval": pa.array([5, None, 7], pa.uint8()),
+            "fval": pa.array([1.0, None, 2.0]),
+            "sval": pa.array(["x", None, "z"]),
+        }
+    )
+
+    def make() -> GaiaData:
+        return GaiaData(ds.dataset(t) if lazy else t)
+
+    # Attribute access fills nulls by type
+    g = make()
+    assert np.asarray(g.flag).tolist() == [True, False, False]
+    assert np.asarray(g.ival).tolist() == [5, -1, 7]
+    assert np.asarray(g.uval).tolist() == [5, 0, 7]
+    assert np.isnan(np.asarray(g.fval)[1])
+    assert np.asarray(g.sval).tolist() == ["x", "", "z"]
+
+    # Comparisons in filters drop nulls, the same way for in-memory and lazy data
+    assert np.asarray(make().filter([("flag", "==", False)]).source_id).tolist() == [3]
+    assert np.asarray(make().filter(ival=(None, 6)).source_id).tolist() == [1]
+    assert np.asarray(make().filter(sval=("a", None)).source_id).tolist() == [1, 3]
+
+
+def test_lazy_custom_distance_column(dr4):
+    root, _ = dr4
+    pa_tbl = read_table(root / "GaiaSource", as_arrow=True)
+    pa_tbl = pa_tbl.append_column("dist", pa.array(np.full(pa_tbl.num_rows, 2.0)))
+
+    gd = GaiaData(ds.dataset(pa_tbl), distance_colname="dist", distance_unit=u.kpc)
+    assert gd.is_lazy
+    assert gd.units["dist"] == u.kpc
+    assert u.allclose(gd.get_distance(), 2 * u.kpc)
+
+    with pytest.raises(ValueError, match="does not have a unit"):
+        GaiaData(ds.dataset(pa_tbl), distance_colname="dist")
+
+
+def test_lazy_mutation_loads(dr4):
+    root, src = dr4
+    gd = GaiaData(root / "GaiaSource")
+    gd["flag"] = np.zeros(len(src), dtype=bool)
+    assert not gd.is_lazy
+    assert "flag" in gd.colnames
+
+
 def test_read_by_source_id(dr4):
     root, src = dr4
     subset = np.asarray(src["source_id"][::100])
@@ -244,6 +422,7 @@ def test_read_table(dr4_root):
 
     # GaiaData by table name, and time series by table name
     gd = GaiaData("gaia_source", source_id=subset)
+    assert not gd.is_lazy  # source_id selections are read right away
     assert len(gd) == len(subset)
     assert set(gd.get_timeseries("epoch_photometry")) == set(subset)
 
