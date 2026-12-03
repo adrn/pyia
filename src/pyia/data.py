@@ -24,7 +24,7 @@ from astropy.timeseries import TimeSeries
 from pyia.extinction import get_ext_dr2_Babusiaux
 from pyia.io import _as_expression, _finalize, _footer_units, open_dataset, read_parquet
 
-__all__ = ["RVS_WAVELENGTH", "GaiaData", "gaia_time"]
+__all__ = ["REF_EPOCH", "RVS_WAVELENGTH", "GaiaData", "gaia_time"]
 
 length = u.get_physical_type("length")
 angle = u.get_physical_type("angle")
@@ -86,11 +86,12 @@ gaia_unit_map = {
     "ref_epoch": u.year,
 }
 
+# Reference epochs of the astrometry: Julian years in TCB
 REF_EPOCH = {
-    "DR2": Time(2015.5, format="jyear"),
-    "EDR3": Time(2016.0, format="jyear"),
-    "DR3": Time(2016.0, format="jyear"),
-    "DR4": Time(2017.5, format="jyear"),
+    "DR2": Time(2015.5, format="jyear", scale="tcb"),
+    "EDR3": Time(2016.0, format="jyear", scale="tcb"),
+    "DR3": Time(2016.0, format="jyear", scale="tcb"),
+    "DR4": Time(2017.5, format="jyear", scale="tcb"),
 }
 LATEST_RELEASE = "DR4"
 
@@ -916,7 +917,7 @@ class GaiaData:
         self,
         distance: u.Quantity[length] | None = None,
         radial_velocity: u.Quantity[vel] | None = None,
-        ref_epoch: str = REF_EPOCH[LATEST_RELEASE],
+        ref_epoch: float | Time = REF_EPOCH[LATEST_RELEASE],
     ) -> coord.SkyCoord:
         """
         Return an :class:`~astropy.coordinates.SkyCoord` object to represent
@@ -938,9 +939,10 @@ class GaiaData:
             table. If an astropy ``Quantity`` object, it sets the radial
             velocity values of the output ``SkyCoord`` to whatever is passed in.
         ref_epoch
-            The reference epoch of the data. If not specified, this will try to
-            read it from the input Gaia data table. If not provided, this will
-            be set to whatever the most recent data release is, so, **beware**!
+            The reference epoch of the data, as a Julian year in TCB or a
+            :class:`~astropy.time.Time`. This is only used if the table has no
+            ``ref_epoch`` column. It defaults to the reference epoch of the most
+            recent data release (see ``pyia.REF_EPOCH``), so, **beware**!
 
         Returns
         -------
@@ -961,11 +963,11 @@ class GaiaData:
         if self._has_rv:
             kw["radial_velocity"] = self.get_radial_velocity()
 
-        # Reference epoch
+        # Reference epoch (Gaia's are Julian years in TCB)
         if "ref_epoch" in self.colnames:
-            obstime = Time(self.ref_epoch.value, format="jyear")
+            obstime = Time(self.ref_epoch.value, format="jyear", scale="tcb")
         else:
-            obstime = Time(ref_epoch, format="jyear")
+            obstime = Time(ref_epoch, format="jyear", scale="tcb")
 
         kw["obstime"] = obstime
 

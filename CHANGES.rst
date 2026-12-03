@@ -52,6 +52,10 @@ New features
 Bug fixes
 ---------
 
+- ``GaiaData.get_skycoord()`` sets ``obstime`` in TCB, the time scale of the *Gaia*
+  reference epochs (it used TT, about 20 s off). The reference epochs of each data
+  release are now available as ``pyia.REF_EPOCH``, also in TCB.
+
 - Null (masked) values in ``GaiaData`` columns are now filled by type: booleans became
   ``True`` and 64-bit integers ``999999`` before.
 

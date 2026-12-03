@@ -14,6 +14,7 @@ from astropy.table import Table
 from astropy.utils.data import get_pkg_data_filename
 
 # Project
+import pyia
 from pyia.data import GaiaData, gaia_unit_map
 
 dr_filenames = [
@@ -365,3 +366,25 @@ class TestCustomRVDist:
         assert s.ra.shape == (len(g), 16)
         assert s.parallax.shape == (len(g), 16)
         assert s.pmra.shape == (len(g),)
+
+
+def test_ref_epoch_tcb():
+    # Gaia reference epochs are Julian years in TCB
+    assert all(t.scale == "tcb" for t in pyia.REF_EPOCH.values())
+    assert pyia.REF_EPOCH["DR4"].jyear == 2017.5
+
+    # From the table's ref_epoch column
+    filename = get_pkg_data_filename("data/gdr3_sm.fits")
+    c = GaiaData(filename).get_skycoord(distance=False)
+    assert c.obstime.scale == "tcb"
+    assert np.all(c.obstime.jyear == 2016.0)
+
+    # Without a ref_epoch column: the latest release's, or the ref_epoch argument
+    tbl = Table.read(filename, unit_parse_strict="silent")
+    del tbl["ref_epoch"]
+    c = GaiaData(tbl.copy()).get_skycoord(distance=False)
+    assert c.obstime == pyia.REF_EPOCH["DR4"]
+    assert c.obstime.scale == "tcb"
+    c = GaiaData(tbl.copy()).get_skycoord(distance=False, ref_epoch=2016.0)
+    assert c.obstime.scale == "tcb"
+    assert c.obstime.jyear == 2016.0
