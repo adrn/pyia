@@ -10,7 +10,7 @@ Breaking changes
   ``ref_epoch``, ``source_id_dr``, or ``data_dr`` explicitly to keep the old
   behavior.
 
-- Python 3.12 or later is now required.
+- Python 3.12 or later is now required. Python 3.12 to 3.15 are tested.
 
 - ``pyarrow`` and ``specutils`` are now required dependencies.
 

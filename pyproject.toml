@@ -36,7 +36,8 @@ dependencies = [
 [dependency-groups]
 extra = [
   "astroquery",
-  "dustmaps",
+  # dustmaps needs h5py and healpy, which have no Python 3.15 wheels yet
+  "dustmaps; python_version < '3.15'",
 ]
 test = [
   {include-group = "extra"},
