@@ -95,6 +95,9 @@ REF_EPOCH = {
 }
 LATEST_RELEASE = "DR4"
 
+# The zero point of Gaia epoch times
+_J2010_TCB = Time(2455197.5, format="jd", scale="tcb")
+
 # Time columns of the DR4 epoch tables, in the order get_time_since_ref_epoch() looks
 # for them. All count from J2010.0 (TCB): obs_time_tcb in ns, the others in days.
 _EPOCH_TIME_COLNAMES = (
@@ -109,9 +112,29 @@ _EPOCH_TIME_COLNAMES = (
 RVS_WAVELENGTH = (846.0 + 0.025 * np.arange(961)) * u.nm
 
 
-def gaia_time(t: npt.ArrayLike) -> Time:
-    """Convert Gaia epoch times (BJD in TCB - 2455197.5 days, e.g., ``g_obs_time`` or
-    ``obs_time_rv``) to an astropy :class:`~astropy.time.Time`."""
+def gaia_time(t: Any) -> Time:
+    """Convert Gaia epoch times to an astropy :class:`~astropy.time.Time` in TCB.
+
+    Gaia epoch times count from J2010.0 (TCB), i.e. JD 2455197.5: e.g., ``g_obs_time``
+    and ``obs_time_rv`` are BJD (TCB) - 2455197.5 in days, and ``obs_time_tcb`` is in
+    nanoseconds.
+
+    Parameters
+    ----------
+    t
+        The times since J2010.0 (TCB), as a :class:`~astropy.units.Quantity` or a table
+        column with a time unit (e.g., from :func:`pyia.io.read_table`), a
+        :class:`~astropy.time.TimeDelta`, or numbers in days. A
+        :class:`~astropy.time.Time` is returned in TCB.
+    """
+    if isinstance(t, TimeDelta):
+        return _J2010_TCB + t
+    if isinstance(t, Time):
+        return t.tcb
+    unit = getattr(t, "unit", None)
+    # Units that didn't parse from a parquet footer are treated as days
+    if unit is not None and not isinstance(unit, u.UnrecognizedUnit):
+        t = u.Quantity(t).to_value(u.day)
     return Time(2455197.5, np.asarray(t, dtype=float), format="jd", scale="tcb")
 
 

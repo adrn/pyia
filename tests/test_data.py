@@ -10,8 +10,8 @@ import pytest
 
 # Third-party
 from astropy.io import fits
-from astropy.table import Table
-from astropy.time import TimeDelta
+from astropy.table import Column, MaskedColumn, Table
+from astropy.time import Time, TimeDelta
 from astropy.utils.data import get_pkg_data_filename
 
 # Project
@@ -414,3 +414,24 @@ def test_time_since_ref_epoch():
 
     with pytest.raises(ValueError, match="time column"):
         GaiaData(Table({"ra": [1.0] * u.deg})).get_time_since_ref_epoch()
+
+
+def test_gaia_time_inputs():
+    # Gaia epoch times count from J2010.0 (TCB), in days unless they have a unit
+    two_days = Time(2455197.5, format="jd", scale="tcb") + 2 * u.day
+    inputs = [
+        2.0,
+        2.0 * u.day,
+        48.0 * u.hour,
+        TimeDelta(2.0 * u.day),
+        two_days.utc,  # a Time is returned in TCB
+        Column([2 * 86_400 * 10**9], unit="ns"),  # e.g., from pyia.io.read_table
+        MaskedColumn([2.0, np.nan], mask=[False, True], unit="d"),
+    ]
+    for t in inputs:
+        out = pyia.gaia_time(t)
+        assert out.scale == "tcb"
+        assert abs((out.ravel()[0] - two_days).to_value(u.us)) < 1
+
+    with pytest.raises(u.UnitConversionError):
+        pyia.gaia_time(2.0 * u.mas)

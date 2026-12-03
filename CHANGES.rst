@@ -48,6 +48,9 @@ New features
 - Added ``GaiaData.get_time_since_ref_epoch()``: the time of each observation in an
   epoch table relative to the reference epoch, as an astropy ``TimeDelta``.
 
+- ``pyia.gaia_time()`` accepts quantities and table columns in any time unit (e.g.,
+  ``obs_time_tcb`` in ns), ``TimeDelta`` objects, and ``Time`` objects.
+
 - Added ``GaiaData.get_timeseries()`` (epoch photometry or radial velocities as
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
   specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.
