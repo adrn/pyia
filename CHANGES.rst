@@ -56,6 +56,11 @@ New features
   astropy ``TimeSeries``) and ``GaiaData.get_rvs_spectra()`` (RVS spectra as a
   specutils ``Spectrum``), plus ``pyia.gaia_time()`` and ``pyia.RVS_WAVELENGTH``.
 
+- Added ``GaiaData.average_transits()``, which combines the per-CCD epoch astrometry of
+  each transit into one along-scan measurement: an inverse-variance weighted mean,
+  with optional sigma clipping, a custom CCD mask, and options to drop the Sky Mapper
+  CCD and gross outliers (#60).
+
 Bug fixes
 ---------
 
