@@ -294,6 +294,39 @@ of the astrometric solution (J2017.5 TCB for DR4, see ``pyia.REF_EPOCH``).
 transit. The table is very large (about 30 KB per source), so select the columns you
 need.
 
+To fit the astrometry you usually want one along-scan measurement per transit.
+:meth:`~pyia.GaiaData.average_transits` averages the CCDs that AGIS used (from
+``used_by_agis_al``) in each transit. ``centroid_pos_al`` becomes their
+inverse-variance weighted mean with its error, and ``obs_time_tcb`` and
+``scan_pos_angle`` become mean values. Within each transit, CCDs can be sigma-clipped
+around the median, using the median absolute deviation (MAD):
+
+.. code-block:: python
+
+    import numpy as np
+
+    ep = pyia.io.read_table(
+        "epoch_astrometry",
+        source_id=source_ids,
+        columns=[
+            "source_id",
+            "transit_id",
+            "obs_time_tcb",
+            "scan_pos_angle",
+            "parallax_factor_al",
+            "centroid_pos_al",
+            "centroid_pos_error_al",
+            "used_by_agis_al",
+        ],
+    )
+    tr = pyia.GaiaData(ep).average_transits(clip_sigma=3, drop_sm=True)
+    tr.centroid_pos_al  # shape (number of transits,)
+    tr.ccd_mask  # shape (number of transits, 10): the CCDs that were averaged
+
+To use other CCDs, pass a boolean ``(number of transits, 10)`` array as ``ccd_mask``. To
+drop whole transits, filter the rows first, e.g.
+``ep[~np.isin(ep["transit_id"], bad_transit_ids)]``.
+
 
 Passes over whole tables
 ------------------------

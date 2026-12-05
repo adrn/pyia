@@ -446,3 +446,62 @@ def test_get_obs_time():
 
     t = GaiaData(Table({"g_obs_time": [1.0, 2.0] * u.day})).get_obs_time()
     assert u.allclose(t.jd - 2455197.5, [1.0, 2.0])
+
+
+def test_average_transits():
+    # 3 transits x 10 CCDs [SM, AF1-AF9]
+    pos = np.full((3, 10), np.nan)
+    pos[0] = 1 + np.array([0, 0.1, -0.1, 0.2, -0.2, 0, 0.05, -0.05, 0.1, -0.1])
+    pos[0, 5] = 100.0  # outlier
+    pos[0, 7] = 1e10  # gross DR4-like outlier
+    pos[1] = 1.0
+    pos[2, :3] = [50.0, 1.0, 4.0]  # SM, AF1, AF2; the rest missing (NaN)
+    err = np.ones((3, 10))
+    err[2, 2] = 2.0
+    psi = np.zeros((3, 10))
+    psi[2, :3] = [0, 359, 1]
+    t = 240_000_000_000_000_000 + np.arange(30, dtype=np.int64).reshape(3, 10) * 10**9
+    used = np.ones((3, 10), dtype=bool)
+    used[1] = False  # not used at all: dropped
+    tbl = Table(
+        {
+            "transit_id": [0, 1, 2],
+            "centroid_pos_al": pos * u.mas,
+            "centroid_pos_error_al": err * u.mas,
+            "scan_pos_angle": psi * u.deg,
+            "obs_time_tcb": t,
+            "used_by_agis_al": used,
+        }
+    )
+    g = GaiaData(tbl)
+
+    tr = g.average_transits()
+    assert list(tr.transit_id) == [0, 2]
+    assert tr.data["centroid_pos_al"].unit == u.mas
+    assert tr.data["ccd_mask"].shape == (2, 10)
+    ok = np.arange(10) != 7  # the gross outlier is never used
+    assert np.array_equal(tr.ccd_mask[0], ok)
+    assert np.isclose(tr.centroid_pos_al[0].value, pos[0, ok].mean())
+    assert np.isclose(tr.centroid_pos_error_al[0].value, ok.sum() ** -0.5)
+    assert np.isclose(tr.obs_time_tcb[0], t[0, ok].mean())
+
+    # One pass of clipping removes the 100 mas outlier
+    tr = g.average_transits(clip_sigma=3)
+    ok[5] = False
+    assert np.array_equal(tr.ccd_mask[0], ok)
+    assert np.isclose(tr.centroid_pos_al[0].value, pos[0, ok].mean())
+
+    # Weighted mean of AF1 and AF2 without SM; circular mean of 359 and 1 deg
+    tr = g.average_transits(drop_sm=True)
+    assert np.isclose(tr.centroid_pos_al[1].value, (1 + 4 / 4) / 1.25)
+    assert np.isclose(tr.centroid_pos_error_al[1].value, 1.25**-0.5)
+    assert abs(tr.scan_pos_angle[1].value) < 1e-8
+    assert not np.isclose(g.average_transits().centroid_pos_al[1].value, 1.6)
+
+    # An explicit mask array; the input table is not changed
+    mask = used.copy()
+    mask[0, 5] = False
+    tr = g.average_transits(ccd_mask=mask)
+    assert np.isclose(tr.centroid_pos_al[0].value, pos[0, ok].mean())
+    assert tbl["used_by_agis_al"][0].all()
+    assert tbl["centroid_pos_al"].shape == (3, 10)

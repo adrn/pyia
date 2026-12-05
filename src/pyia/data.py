@@ -525,7 +525,7 @@ class GaiaData:
         try:
             coldata = self.data[name]
             if hasattr(coldata, "mask") and coldata.mask is not None:
-                arr = coldata.filled(_fill_values.get(coldata.dtype.kind, None))
+                arr = coldata.filled(_fill_values.get(coldata.dtype.kind))
             else:
                 arr = coldata
             arr = np.asarray(arr)
@@ -1295,3 +1295,97 @@ class GaiaData:
             uncertainty=StdDevUncertainty(flux_err),
             meta={"table": tbl},
         )
+
+    def average_transits(
+        self,
+        ccd_mask: str | npt.ArrayLike = "used_by_agis_al",
+        clip_sigma: float | None = None,
+        drop_sm: bool = False,
+        max_abs_al: float = 1e6,
+    ) -> "GaiaData":
+        """Average per-CCD epoch astrometry (e.g., rows of DR4 ``epoch_astrometry``) to
+        one along-scan measurement per transit.
+
+        For each transit (row), the selected CCDs are combined:
+        ``centroid_pos_al`` becomes their inverse-variance weighted mean (weights
+        ``1 / centroid_pos_error_al**2``, without excess noise), and
+        ``centroid_pos_error_al`` the error of that mean (not inflated).
+        ``obs_time_tcb`` becomes the mean CCD time (in ns, at *Gaia*: add
+        ``obs_time_bary_corr`` for barycentric time), and ``scan_pos_angle`` the
+        circular mean angle. Other columns, including other per-CCD columns, are kept
+        as they are.
+
+        Parameters
+        ----------
+        ccd_mask
+            The CCDs to use: the name of a boolean ``(n_transits, 10)`` column, or such
+            an array aligned with the rows. CCDs with non-finite values are never used.
+            To use a per-transit selection (e.g., from the NSS preprocessing), build
+            the array by matching on ``transit_id``. To drop whole transits, filter the
+            rows first or set their mask rows to all ``False``.
+        clip_sigma
+            If given, CCDs further than ``clip_sigma`` times the normalized median
+            absolute deviation (1.4826 MAD) from the median of their transit are
+            clipped (in one pass, and only in transits with at least 3 CCDs).
+        drop_sm
+            Never use the Sky Mapper CCD (index 0).
+        max_abs_al
+            Don't use CCDs with ``|centroid_pos_al|`` at or above this, in the units of
+            ``centroid_pos_al`` (mas in DR4). The default only removes gross outliers
+            (DR4 has some above 1e9 mas).
+
+        Returns
+        -------
+        `GaiaData`
+            One row per transit that has at least one usable CCD, with a new
+            ``ccd_mask`` column holding the ``(n_transits, 10)`` boolean mask of the
+            CCDs that were averaged.
+        """
+        tbl = self.load().data
+        pos = np.asarray(tbl["centroid_pos_al"], dtype=float)
+        err = np.asarray(tbl["centroid_pos_error_al"], dtype=float)
+        t = np.asarray(tbl["obs_time_tcb"], dtype=float)
+        psi = np.deg2rad(np.asarray(tbl["scan_pos_angle"], dtype=float))
+
+        # A copy, so a mask column of the input is not changed. Nulls become False.
+        m = np.array(
+            tbl[ccd_mask] if isinstance(ccd_mask, str) else ccd_mask, dtype=bool
+        )
+        with np.errstate(invalid="ignore"):
+            m &= np.isfinite(pos) & (np.abs(pos) < max_abs_al)
+            m &= np.isfinite(err) & (err > 0) & np.isfinite(t) & np.isfinite(psi)
+        if drop_sm:
+            m[:, 0] = False
+
+        if clip_sigma is not None:
+            # Only transits with >= 3 CCDs: also keeps all-NaN rows out of nanmedian
+            rows = m.sum(axis=1) >= 3
+            x = np.where(m[rows], pos[rows], np.nan)
+            med = np.nanmedian(x, axis=1, keepdims=True)
+            mad = 1.4826 * np.nanmedian(np.abs(x - med), axis=1, keepdims=True)
+            m[rows] &= np.abs(pos[rows] - med) <= clip_sigma * mad
+
+        keep = m.any(axis=1)
+        out = tbl[keep]
+        m, pos, err, t, psi = (a[keep] for a in (m, pos, err, t, psi))
+
+        w = np.where(m, err, np.inf) ** -2  # zero for unused CCDs
+        pos = np.where(m, pos, 0.0)  # keep NaN/inf of unused CCDs out of w * pos
+        wsum = w.sum(axis=1)
+
+        def total(x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+            return np.where(m, x, 0.0).sum(axis=1)
+
+        new = {
+            "centroid_pos_al": total(w * pos) / wsum,
+            "centroid_pos_error_al": wsum**-0.5,
+            "obs_time_tcb": total(t) / m.sum(axis=1),
+            "scan_pos_angle": np.rad2deg(
+                np.arctan2(total(np.sin(psi)), total(np.cos(psi)))
+            ),
+        }
+        for c, val in new.items():
+            out[c] = Column(val, unit=out[c].unit)
+        out["ccd_mask"] = m
+
+        return self.__class__(out, **self._extra_kw)
