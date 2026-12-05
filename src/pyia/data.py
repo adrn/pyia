@@ -525,7 +525,7 @@ class GaiaData:
         try:
             coldata = self.data[name]
             if hasattr(coldata, "mask") and coldata.mask is not None:
-                arr = coldata.filled(_fill_values.get(coldata.dtype.kind, None))
+                arr = coldata.filled(_fill_values.get(coldata.dtype.kind))
             else:
                 arr = coldata
             arr = np.asarray(arr)
