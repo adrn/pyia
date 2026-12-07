@@ -57,7 +57,10 @@ def flag_digits(
     if a.dtype.kind != "S":
         msg = f"expected strings, got dtype {a.dtype}"
         raise TypeError(msg)
-    a = np.ascontiguousarray(a.reshape(-1))
+    a = a.reshape(-1)
+    if n is not None and n > a.dtype.itemsize:
+        a = a.astype(f"S{n}")  # pad with null bytes, which become ``missing``
+    a = np.ascontiguousarray(a)
     width = a.dtype.itemsize
     chars = a.view(np.uint8).reshape(a.shape[0], width)
     if n is not None:
