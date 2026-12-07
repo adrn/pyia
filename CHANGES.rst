@@ -79,6 +79,16 @@ New features
 - Added ``pyia.flags.flag_digits()`` to split digit-chain flag strings (e.g.
   ``flags_gspspec``) into integer arrays for quality cuts.
 
+- ``GaiaData.average_transits()`` has new options: ``min_ccd`` (drop transits with too
+  few CCDs after clipping, e.g. 5 for the NSS preprocessing), ``add_transit_info``
+  (``fov``, ``ccd_row``, and ``n_ccd`` columns), and ``parallax_bias``, which corrects
+  each CCD for the parallax bias (DR4 ``tentative_parallax_bias``) before averaging.
+
+- Added ``pyia.epoch`` for CCD-level epoch astrometry: per-CCD columns as 2-D arrays
+  (``ccd_arrays()``, ``list_to_2d()``), within-transit residuals
+  (``within_transit_residuals()``, ``transit_reference()``), rectangular per-transit
+  arrays (``transit_matrix()``), and one row per CCD (``explode_ccd()``).
+
 Bug fixes
 ---------
 
