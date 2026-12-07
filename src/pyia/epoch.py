@@ -123,6 +123,13 @@ def list_to_2d(
         fill = False
     elif pa.types.is_integer(flat.type) and flat.null_count == 0 and dtype is None:
         dtype = flat.type.to_pandas_dtype()
+    elif (
+        pa.types.is_integer(flat.type)
+        and dtype is not None
+        and np.dtype(dtype).kind in "iu"
+    ):
+        # Fill null elements in arrow, so integers don't round-trip through float
+        flat = pc.fill_null(flat, pa.scalar(fill, type=flat.type))
     vals = flat.to_numpy(zero_copy_only=False)
     if dtype is None:
         dtype = bool if is_bool else np.float64
@@ -243,12 +250,7 @@ def ccd_arrays(
         if pa.types.is_integer(typ):
             fill = _INT_FILL.get(c, _TIME_FILL)
             dtype = np.int32 if c in _INT_FILL else np.int64
-            if pc.list_flatten(col).null_count == 0:
-                out[c] = list_to_2d(col, width=width, fill=fill, dtype=dtype)
-            else:
-                # Null elements: go through float, which is exact for |x| < 2**53
-                f = list_to_2d(col, width=width)
-                out[c] = np.where(np.isfinite(f), f, fill).astype(dtype)
+            out[c] = list_to_2d(col, width=width, fill=fill, dtype=dtype)
         else:
             out[c] = list_to_2d(col, width=width)
     return out

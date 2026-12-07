@@ -486,3 +486,15 @@ def test_dr4_parallax_bias(dr4_epoch: Table) -> None:
     assert np.allclose(
         _val(tr, "centroid_pos_al"), _val(raw, "centroid_pos_al") - pf * bias, atol=1e-9
     )
+
+
+def test_ccd_arrays_int64_with_nulls_is_exact():
+    """Nullable int64 per-CCD columns (e.g. obs_time_tcb, ~3e17 ns) stay exact."""
+    big = 300_000_000_000_000_001
+    col = pa.array([[big, None, big + 3], None, [1]], type=pa.list_(pa.int64()))
+    a = epoch.ccd_arrays(pa.table({"obs_time_tcb": col}), ["obs_time_tcb"])
+    t = a["obs_time_tcb"]
+    assert t.dtype == np.int64
+    assert t[0, 0] == big
+    assert t[0, 2] == big + 3
+    assert t[0, 1] == np.iinfo(np.int64).min
