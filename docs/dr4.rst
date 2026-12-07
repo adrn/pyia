@@ -362,6 +362,87 @@ To use other CCDs, pass a boolean ``(number of transits, 10)`` array as ``ccd_ma
 drop whole transits, filter the rows first, e.g.
 ``ep[~np.isin(ep["transit_id"], bad_transit_ids)]``.
 
+``min_ccd`` drops transits with fewer usable CCDs, counted after all the other cuts and
+the clipping, and ``add_transit_info=True`` adds the field of view (``fov``) and CCD row
+(``ccd_row``), decoded from ``transit_id``, and the number of CCDs averaged
+(``n_ccd``).
+
+.. note::
+
+    For binaries and other sources with poor single-star fits, ``used_by_agis_al`` keeps
+    some gross CCD outliers, so ``clip_sigma=3`` is recommended. For one source (BH15),
+    a single AF CCD off by +2.4 mas shifted the fitted parallax by about 1.5σ.
+
+The preprocessing of the DR4 non-single-star (NSS) pipeline is: drop the SM; keep the
+CCDs with ``ccd_proc_flags`` 0 or 8192; clip each transit at 3σ (from the MAD); require
+at least 5 CCDs; and average per field-of-view transit. With ``average_transits``:
+
+.. code-block:: python
+
+    ep = pyia.io.read_table(
+        "epoch_astrometry",
+        source_id=source_ids,
+        columns=[
+            "source_id",
+            "transit_id",
+            "obs_time_tcb",
+            "scan_pos_angle",
+            "parallax_factor_al",
+            "centroid_pos_al",
+            "centroid_pos_error_al",
+            "ccd_proc_flags",
+        ],
+    )
+    nss_mask = np.isin(ep["ccd_proc_flags"], [0, 8192])
+    tr = pyia.GaiaData(ep).average_transits(
+        ccd_mask=nss_mask, clip_sigma=3, min_ccd=5, drop_sm=True, add_transit_info=True
+    )
+
+Parallax bias
+^^^^^^^^^^^^^
+
+The DR4 parallaxes have a bias (zero point), ``tentative_parallax_bias``, to be
+*subtracted* from ``parallax``. It is a column of ``gaia_source`` and
+``all_source_astrometry``, not of the epoch tables. For a single-star model, where the
+along-scan positions are linear in the parallax, you can subtract it from the fitted
+parallax. Whenever the parallax enters the model nonlinearly (e.g., the orbit of an
+astrometric binary, or a distance prior), DPAC recommends correcting each epoch before
+fitting (DPACP-226): ``centroid_pos_al - parallax_factor_al * tentative_parallax_bias``.
+``average_transits`` does this with ``parallax_bias``, which takes the source rows
+(matched on ``source_id``), the name of a column, or a value or array per row:
+
+.. code-block:: python
+
+    gs = pyia.io.read_table(
+        "gaia_source",
+        source_id=source_ids,
+        columns=["source_id", "tentative_parallax_bias"],
+    )
+    tr = pyia.GaiaData(ep).average_transits(drop_sm=True, parallax_bias=gs)
+
+The bias column of each data release is in ``pyia.epoch.PARALLAX_BIAS_COLUMN``.
+
+CCD-level tools
+^^^^^^^^^^^^^^^
+
+:mod:`pyia.epoch` works on the individual CCDs of ``epoch_astrometry`` rows (a
+``pyarrow.Table``, an astropy ``Table`` from :func:`~pyia.io.read_table`, or a
+`~pyia.GaiaData`). The number of CCDs is taken from the data:
+
+.. code-block:: python
+
+    from pyia import epoch
+
+    arr = epoch.ccd_arrays(ep, ["centroid_pos_al", "ccd_proc_flags"])  # (n, 10) arrays
+    r = epoch.within_transit_residuals(ep)  # AF CCDs minus the transit's weighted mean
+    r["z"]  # normalized residuals, N(0, 1) if the errors are right
+    m = epoch.transit_matrix(ep)  # (n, 10) residuals from a reference, for stacking
+    long = epoch.explode_ccd(ep, drop_sm=True)  # one row per CCD, as a dict of arrays
+
+:func:`~pyia.epoch.transit_reference` computes the per-transit reference position
+from ``(n, 10)`` arrays, and :func:`~pyia.epoch.list_to_2d` pads a pyarrow list column
+into a 2-D array.
+
 
 Decoding ids, correlation vectors and flags
 -------------------------------------------

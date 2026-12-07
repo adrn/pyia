@@ -21,8 +21,10 @@ from astropy.table import Column, Table
 from astropy.time import Time, TimeDelta
 from astropy.timeseries import TimeSeries
 
-from pyia._releases import LATEST_RELEASE
+from pyia._releases import LATEST_RELEASE, _check_release
+from pyia.epoch import PARALLAX_BIAS_COLUMN
 from pyia.extinction import get_ext_dr2_Babusiaux
+from pyia.ids import decode_transit_id
 from pyia.io import _as_expression, _finalize, _footer_units, open_dataset, read_parquet
 
 __all__ = ["LATEST_RELEASE", "REF_EPOCH", "RVS_WAVELENGTH", "GaiaData", "gaia_time"]
@@ -1304,6 +1306,10 @@ class GaiaData:
         clip_sigma: float | None = None,
         drop_sm: bool = False,
         max_abs_al: float = 1e6,
+        min_ccd: int = 1,
+        add_transit_info: bool = False,
+        parallax_bias: Any = None,
+        release: str = LATEST_RELEASE,
     ) -> "GaiaData":
         """Average per-CCD epoch astrometry (e.g., rows of DR4 ``epoch_astrometry``) to
         one along-scan measurement per transit.
@@ -1315,16 +1321,17 @@ class GaiaData:
         ``obs_time_tcb`` becomes the mean CCD time (in ns, at *Gaia*: add
         ``obs_time_bary_corr`` for barycentric time), and ``scan_pos_angle`` the
         circular mean angle. Other columns, including other per-CCD columns, are kept
-        as they are.
+        as they are. The number of CCDs per transit (10 in DR4: SM, AF1--AF9) is taken
+        from the shape of the per-CCD columns.
 
         Parameters
         ----------
         ccd_mask
-            The CCDs to use: the name of a boolean ``(n_transits, 10)`` column, or such
-            an array aligned with the rows. CCDs with non-finite values are never used.
-            To use a per-transit selection (e.g., from the NSS preprocessing), build
-            the array by matching on ``transit_id``. To drop whole transits, filter the
-            rows first or set their mask rows to all ``False``.
+            The CCDs to use: the name of a boolean ``(n_transits, n_ccd)`` column, or
+            such an array aligned with the rows. CCDs with non-finite values are never
+            used. To use a per-transit selection (e.g., from the NSS preprocessing),
+            build the array by matching on ``transit_id``. To drop whole transits,
+            filter the rows first or set their mask rows to all ``False``.
         clip_sigma
             If given, CCDs further than ``clip_sigma`` times the normalized median
             absolute deviation (1.4826 MAD) from the median of their transit are
@@ -1335,19 +1342,69 @@ class GaiaData:
             Don't use CCDs with ``|centroid_pos_al|`` at or above this, in the units of
             ``centroid_pos_al`` (mas in DR4). The default only removes gross outliers
             (DR4 has some above 1e9 mas).
+        min_ccd
+            Drop transits with fewer than this many usable CCDs, counted after all the
+            other cuts and the clipping. The default keeps every transit with at least
+            one CCD; the DR4 NSS preprocessing uses 5.
+        add_transit_info
+            Add the columns ``fov`` (field of view: 1 preceding, 2 following) and
+            ``ccd_row`` (1--7), decoded from ``transit_id`` with
+            :func:`pyia.ids.decode_transit_id`, and ``n_ccd``, the number of CCDs
+            averaged.
+        parallax_bias
+            If given, correct each CCD centroid for a parallax bias (zero point)
+            before averaging: ``centroid_pos_al - parallax_factor_al * bias``. The
+            bias is the amount to *subtract* from ``parallax`` (the DR4 convention
+            for ``tentative_parallax_bias``), in the units of ``centroid_pos_al``
+            (mas). It can be:
+
+            * `True`: the release's bias column (see
+              ``pyia.epoch.PARALLAX_BIAS_COLUMN``; ``tentative_parallax_bias`` for
+              DR4), which must be in this table;
+            * the name of a column of this table;
+            * a scalar or an array with one value per row (a
+              :class:`~astropy.units.Quantity` is converted to the unit of
+              ``centroid_pos_al``);
+            * a table (astropy, pyarrow, or `GaiaData`) with ``source_id`` and the
+              release's bias column, e.g., rows of DR4 ``gaia_source`` or
+              ``all_source_astrometry``, matched to the rows on ``source_id``.
+
+            In DR4, ``tentative_parallax_bias`` is in ``gaia_source`` and
+            ``all_source_astrometry``, not in ``epoch_astrometry``. Rows with a NaN
+            bias get no usable CCDs and are dropped. See the notes.
+        release
+            The data release, for the name of the bias column.
 
         Returns
         -------
         `GaiaData`
-            One row per transit that has at least one usable CCD, with a new
-            ``ccd_mask`` column holding the ``(n_transits, 10)`` boolean mask of the
-            CCDs that were averaged.
+            One row per transit with at least ``max(min_ccd, 1)`` usable CCDs, with a
+            new ``ccd_mask`` column holding the ``(n_transits, n_ccd)`` boolean mask of
+            the CCDs that were averaged (and the ``add_transit_info`` columns). With
+            ``parallax_bias``, ``centroid_pos_al`` is the corrected mean.
+
+        Notes
+        -----
+        The DR4 parallaxes have a bias (``tentative_parallax_bias``) that depends on
+        magnitude, colour, and position. For a single-star model, where the
+        along-scan position is linear in the parallax, subtracting the bias from the
+        fitted parallax is equivalent to correcting each epoch. Whenever the parallax
+        enters a model nonlinearly (e.g., the orbit of an astrometric binary, or a
+        prior on the distance), apply the bias per epoch, before fitting, with
+        ``parallax_bias`` (as recommended for DR4 in DPACP-226).
         """
         tbl = self.load().data
         pos = np.asarray(tbl["centroid_pos_al"], dtype=float)
         err = np.asarray(tbl["centroid_pos_error_al"], dtype=float)
         t = np.asarray(tbl["obs_time_tcb"], dtype=float)
         psi = np.deg2rad(np.asarray(tbl["scan_pos_angle"], dtype=float))
+
+        if parallax_bias is not None and parallax_bias is not False:
+            bias = _parallax_bias(tbl, parallax_bias, release)
+            pf = np.asarray(tbl["parallax_factor_al"], dtype=float)
+            if pf.ndim == 1:  # one value per transit, as in DR4
+                pf = pf[:, None]
+            pos = pos - pf * bias[:, None]
 
         # A copy, so a mask column of the input is not changed. Nulls become False.
         m = np.array(
@@ -1367,7 +1424,7 @@ class GaiaData:
             mad = 1.4826 * np.nanmedian(np.abs(x - med), axis=1, keepdims=True)
             m[rows] &= np.abs(pos[rows] - med) <= clip_sigma * mad
 
-        keep = m.any(axis=1)
+        keep = m.sum(axis=1) >= max(min_ccd, 1)
         out = tbl[keep]
         m, pos, err, t, psi = (a[keep] for a in (m, pos, err, t, psi))
 
@@ -1390,4 +1447,59 @@ class GaiaData:
             out[c] = Column(val, unit=out[c].unit)
         out["ccd_mask"] = m
 
+        if add_transit_info:
+            fields = decode_transit_id(np.asarray(out["transit_id"]))
+            out["fov"] = np.asarray(fields["fov"]).astype(np.int8)
+            out["ccd_row"] = np.asarray(fields["ccd_row"]).astype(np.int8)
+            out["n_ccd"] = m.sum(axis=1)
+
         return self.__class__(out, **self._extra_kw)
+
+
+def _parallax_bias(tbl: Table, bias: Any, release: str) -> npt.NDArray[np.float64]:
+    """The parallax bias for each row of an epoch table, in the units of its
+    ``centroid_pos_al`` column (see ``GaiaData.average_transits``)."""
+    unit = tbl["centroid_pos_al"].unit
+    release = _check_release(release)
+    needs_column = bias is True or isinstance(bias, Table | pa.Table | GaiaData)
+    if needs_column and release not in PARALLAX_BIAS_COLUMN:
+        msg = (
+            f"No parallax bias column is known for {release}: pass the bias as an "
+            "array or a column name"
+        )
+        raise ValueError(msg)
+    colname = PARALLAX_BIAS_COLUMN.get(release, "tentative_parallax_bias")
+    if bias is True:
+        bias = colname
+
+    val: Any
+    if isinstance(bias, str):
+        if bias not in tbl.colnames:
+            msg = (
+                f"No column {bias!r} for the parallax bias. In DR4, "
+                f"{colname!r} is in gaia_source and all_source_astrometry, not in the "
+                "epoch tables: pass those rows, or an array, as parallax_bias"
+            )
+            raise ValueError(msg)
+        val = tbl[bias]
+    elif isinstance(bias, Table | pa.Table | GaiaData):
+        other = bias.load().data if isinstance(bias, GaiaData) else bias
+        if isinstance(other, pa.Table):
+            other = _finalize(other, other.schema, as_arrow=False)
+        ids = np.asarray(other["source_id"]).astype(np.int64)
+        sid = np.asarray(tbl["source_id"]).astype(np.int64)
+        order = np.argsort(ids)
+        i = np.searchsorted(ids, sid, sorter=order)
+        idx = order[np.clip(i, 0, max(len(ids) - 1, 0))] if len(ids) else i
+        if len(ids) == 0 or not np.array_equal(ids[idx], sid):
+            msg = "Some source_id values of the epoch table are not in parallax_bias"
+            raise ValueError(msg)
+        val = other[colname][idx]
+    else:
+        val = bias
+
+    if getattr(val, "unit", None) is not None:
+        q = u.Quantity(val)
+        val = q.to_value(unit) if unit is not None else q.value
+    val = np.ma.filled(np.ma.asarray(val, dtype=float), np.nan)
+    return np.broadcast_to(val, (len(tbl),)).astype(float)
