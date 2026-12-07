@@ -87,7 +87,7 @@ units, with null values masked, and with the ``source_id`` column always include
     flags = pyia.io.read_table(
         "all_source_flags",
         source_id=source_ids,
-        columns=["has_epoch_photometry", "has_epoch_rv", "has_epoch_astrometry"],
+        columns=["has_epoch_photometry", "has_epoch_rvs", "has_epoch_astrometry"],
     )
 
 Pass ``filters`` to also select rows (see :ref:`dr4-filters`), or ``as_arrow=True`` to get
@@ -311,7 +311,7 @@ Epoch radial velocities are also returned as time series. Their time column is
 
 Only sources with G_RVS,ext ≤ 14 have epoch radial velocities: check
 ``has_epoch_rvs`` (a class from 0 to 3) in ``all_source_flags``, not ``has_epoch_rv``,
-which is broken in DR4.
+which is broken in DR4. Epoch radial velocities were computed for classes 2 and 3.
 
 Selecting epochs
 ^^^^^^^^^^^^^^^^
@@ -630,8 +630,8 @@ radial velocities:
         flags = pyia.io.read_region(
             "all_source_flags",
             region,
-            columns=["source_id", "has_epoch_rv"],
-            filters=[("has_epoch_rv", "==", True)],
+            columns=["source_id", "has_epoch_rvs"],
+            filters=[("has_epoch_rvs", ">=", 2)],
             as_arrow=True,
         )
         parts.append(src.join(flags, "source_id", join_type="inner"))
