@@ -832,8 +832,11 @@ def read_parquet(
 
 # ---- cone search --------------------------------------------------------------------
 
-# The HEALPix level-12 grid whose (nested) index is encoded in source_id >> 35
-_SOURCE_ID_HEALPIX = HEALPix(nside=2**12, order="nested")
+# Regions are nested-HEALPix tiles of level 6 or coarser, so the level-6 pixels that
+# touch a cone (source_id >> 47) are enough to choose the regions to read. A finer grid
+# would only make the pixel search slower (it scales with the number of pixels).
+_CONE_LEVEL = 6
+_CONE_HEALPIX = HEALPix(nside=2**_CONE_LEVEL, order="nested")
 
 
 def _degrees(value: Any) -> float:
@@ -887,10 +890,11 @@ def cone_search(
 ) -> Table | pa.Table:
     """Read the rows of a source-level table within a radius of a sky position.
 
-    The level-12 HEALPix pixels that touch the cone are found with
+    The level-6 HEALPix pixels that touch the cone are found with
     :meth:`astropy_healpix.HEALPix.cone_search_lonlat`, with the radius padded by one
-    pixel (about 52 arcsec), because that method can miss pixels that the cone only
-    clips. The pixels are mapped to regions with :func:`region_of`, and only those
+    pixel (about 55 arcmin), because that method can miss pixels that the cone only
+    clips. Regions are level-6 or coarser tiles, so this finds every region the cone
+    touches, quickly even for large cones. The pixels are mapped to regions with :func:`region_of`, and only those
     regions are read. A RA/Dec box around the cone is pushed down to the parquet
     reader as a row filter (handling the wrap at RA = 0, and without a RA cut within
     1 degree of a pole), and the rows are then cut on their exact angular separation.
@@ -958,12 +962,13 @@ def cone_search(
         parts = [(_dataset(files).to_table(columns=columns, filter=expr), files[0])]
     else:
         # cone_search_lonlat can miss pixels that the cone only clips: pad by a pixel
-        pad = _SOURCE_ID_HEALPIX.pixel_resolution.to_value(u.deg)
-        pix = _SOURCE_ID_HEALPIX.cone_search_lonlat(
+        pad = _CONE_HEALPIX.pixel_resolution.to_value(u.deg)
+        pix = _CONE_HEALPIX.cone_search_lonlat(
             ra0 * u.deg, dec0 * u.deg, min(rad + pad, 180.0) * u.deg
         )
-        hpx12 = np.asarray(pix, dtype=np.int64)
-        cells = np.unique(region_of(hpx12 << 35, release=release))
+        hpx = np.asarray(pix, dtype=np.int64)
+        shift = 35 + 2 * (12 - _CONE_LEVEL)
+        cells = np.unique(region_of(hpx << shift, release=release))
 
         def work(reg: str) -> list[tuple[pa.Table, pathlib.Path]]:
             files = _region_files(tdir, str(reg))

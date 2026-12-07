@@ -145,16 +145,18 @@ def test_cone_search(sky, ra0, dec0, rad):
 
 
 def test_cone_search_pixels_cover_cone():
-    """The padded pixel search finds every level-12 pixel that the cone touches,
-    including tiny cones that cone_search_lonlat alone would miss pixels of."""
+    """The padded pixel search finds every pixel (of the grid cone_search uses) that
+    the cone touches, for tiny to large cones, and regions are no finer than it."""
+    hpx = pyia.io._CONE_HEALPIX
+    _, first = pyia.io._region_table("DR4")
+    # regions start on whole pixels of the cone grid (first pixels are level 8)
+    assert np.all(first % 4 ** (8 - pyia.io._CONE_LEVEL) == 0)
     rng = np.random.default_rng(3)
-    pad = HPX12.pixel_resolution
+    pad = hpx.pixel_resolution
     for _ in range(100):
         ra0, dec0 = rng.uniform(0, 360), np.degrees(np.arcsin(rng.uniform(-1, 1)))
-        rad = 10 ** rng.uniform(-4, -1.5)
-        pix = set(
-            HPX12.cone_search_lonlat(ra0 * u.deg, dec0 * u.deg, rad * u.deg + pad)
-        )
+        rad = 10 ** rng.uniform(-4, 1.5)
+        pix = set(hpx.cone_search_lonlat(ra0 * u.deg, dec0 * u.deg, rad * u.deg + pad))
         # points on the edge of the cone
         theta = np.linspace(0, 2 * np.pi, 400)
         d, s = np.radians(dec0), np.radians(rad)
@@ -162,7 +164,7 @@ def test_cone_search_pixels_cover_cone():
         ra1 = np.radians(ra0) + np.arctan2(
             np.sin(theta) * np.sin(s) * np.cos(d), np.cos(s) - np.sin(d) * np.sin(dec1)
         )
-        edge = HPX12.lonlat_to_healpix(ra1 * u.rad, dec1 * u.rad)
+        edge = hpx.lonlat_to_healpix(ra1 * u.rad, dec1 * u.rad)
         assert set(edge.tolist()) <= pix
 
 
