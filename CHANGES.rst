@@ -79,6 +79,13 @@ New features
 - Added ``pyia.flags.flag_digits()`` to split digit-chain flag strings (e.g.
   ``flags_gspspec``) into integer arrays for quality cuts.
 
+- Added ``pyia.nss`` for non-single-star solutions: the parameter order of every DR4
+  ``solution_type`` (``NSS_PARAMETERS``, keyed by release), ``nss_parameter_names()``,
+  covariance matrices from ``correlations`` for one solution (``nss_covariance()``) or
+  many (``nss_covariances()``), ``is_astrometric_solution()``, and
+  ``nss_ccd_mask()``, which aligns ``nss_epoch_flags`` with epoch astrometry transits
+  for ``GaiaData.average_transits(ccd_mask=...)``.
+
 Bug fixes
 ---------
 

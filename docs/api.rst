@@ -28,3 +28,7 @@ The main class is :class:`pyia.GaiaData`. The functions for reading parquet file
 .. automodapi:: pyia.flags
     :no-inheritance-diagram:
     :headings: -^
+
+.. automodapi:: pyia.nss
+    :no-inheritance-diagram:
+    :headings: -^

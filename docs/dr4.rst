@@ -334,6 +334,49 @@ drop whole transits, filter the rows first, e.g.
 ``ep[~np.isin(ep["transit_id"], bad_transit_ids)]``.
 
 
+Non-single-star solutions
+-------------------------
+
+:mod:`pyia.nss` knows the parameter order of each NSS ``solution_type``
+(``pyia.nss.NSS_PARAMETERS``, keyed by release), so it can turn the ``correlations``
+column of the NSS tables into covariance matrices:
+
+.. code-block:: python
+
+    from pyia import nss
+
+    orb = pyia.io.read_table("nss_two_body_orbit", source_id=source_ids)
+    names, fitted, values, errors, cov = nss.nss_covariance(orb[0])
+    # or, for many rows of the same solution_type, arrays with a leading row axis:
+    res = nss.nss_covariances(orb[orb["solution_type"] == "Orbital"])
+
+Rows and columns of parameters that were not fitted (from ``bit_index``) are NaN. The
+``OrbitalAlternative*`` types list both the Thiele-Innes and the Campbell elements, so
+their covariance matrices are singular. ``solution_id`` is a processing-version id, not
+a key: identify a solution by its ``source_id``, ``solution_type`` and table (main or
+``_supp``).
+
+``nss_epoch_flags`` says which transits and CCDs the NSS processing used.
+:func:`pyia.nss.nss_ccd_mask` aligns them with the ``epoch_astrometry`` rows, so the
+transits can be averaged over the same CCDs:
+
+.. code-block:: python
+
+    flags = pyia.io.read_table("nss_epoch_flags", source_id=[source_id])
+    flags = flags[flags["solution_type"] == "Orbital"]  # one solution
+    ep = pyia.io.read_table("epoch_astrometry", source_id=[source_id], columns=[...])
+
+    mask = nss.nss_ccd_mask(flags, ep["transit_id"])  # (number of transits, 10)
+    tr = pyia.GaiaData(ep).average_transits(ccd_mask=mask)
+
+Transits that NSS didn't use have all-``False`` mask rows, so they are dropped.
+:func:`~pyia.nss.nss_ccd_mask` returns `None` for solutions whose model doesn't use the
+astrometry (``SB*``, ``Trend*``, ``Pulsation*``, ``Eclipsing*``): for these,
+``nss_epoch_flags`` only has rows with ``al_used = False`` (for SB1 and SB2, for the RVS
+transits), which doesn't mean that NSS rejected the astrometry. Solutions in the
+``_supp`` tables have no rows in ``nss_epoch_flags``.
+
+
 Decoding ids, correlation vectors and flags
 -------------------------------------------
 
