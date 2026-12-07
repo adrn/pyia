@@ -328,6 +328,45 @@ drop whole transits, filter the rows first, e.g.
 ``ep[~np.isin(ep["transit_id"], bad_transit_ids)]``.
 
 
+Decoding ids, correlation vectors and flags
+-------------------------------------------
+
+Three small modules work on plain arrays of column values, for any data release.
+
+:mod:`pyia.ids` decodes the bit fields of ``source_id`` and ``transit_id`` values:
+
+.. code-block:: python
+
+    from pyia import ids
+
+    ids.healpix_id_string(5821466159821506816)  # 'A012110000110', in region A0121
+    ids.pipeline_of(source_ids)  # "IDU", "SEAPipe" or "SIF-CF" for each source
+    t = ids.decode_transit_id(ep["transit_id"])
+    t["fov"], t["ccd_row"]
+
+Locate files with the HEALPix index encoded in ``source_id``, not with the
+gaia_source ``healpix_id`` column, which differs for about 0.5% of rows.
+
+:mod:`pyia.linalg` unpacks correlation vectors (stored as the strict upper triangle in
+column-major order) into matrices, for one source or a stack of them:
+
+.. code-block:: python
+
+    from pyia.linalg import cov_from_corr_vector
+
+    cov = cov_from_corr_vector(errors, corr)  # (N, n) and (N, n(n-1)/2) -> (N, n, n)
+
+:func:`pyia.flags.flag_digits` splits digit-chain flag strings into an integer array,
+so quality cuts are array comparisons, e.g. "the first 12 characters of
+``flags_gspspec`` are all 0":
+
+.. code-block:: python
+
+    from pyia.flags import flag_digits
+
+    good = (flag_digits(g.flags_gspspec, 12) == 0).all(axis=1)
+
+
 Passes over whole tables
 ------------------------
 

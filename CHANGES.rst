@@ -61,6 +61,18 @@ New features
   with optional sigma clipping, a custom CCD mask, and options to drop the Sky Mapper
   CCD and gross outliers (#60).
 
+- Added ``pyia.ids`` to decode ``source_id`` values (HEALPix index and id string, DPC
+  code, component number, and the pipeline that created the source with
+  ``pipeline_of()``) and ``transit_id`` values (time, field of view, CCD row, and
+  across-scan pixel).
+
+- Added ``pyia.linalg`` to unpack *Gaia* correlation vectors (e.g. NSS and XP
+  correlations) into correlation or covariance matrices, for one or many sources at
+  once.
+
+- Added ``pyia.flags.flag_digits()`` to split digit-chain flag strings (e.g.
+  ``flags_gspspec``) into integer arrays for quality cuts.
+
 Bug fixes
 ---------
 
