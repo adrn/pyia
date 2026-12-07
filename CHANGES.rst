@@ -61,6 +61,12 @@ New features
   with optional sigma clipping, a custom CCD mask, and options to drop the Sky Mapper
   CCD and gross outliers (#60).
 
+- The ``pyia.io`` functions that look up a root directory or a source's region take a
+  ``release`` keyword argument (default ``"DR4"``). New ``pyia.io.set_root()`` and
+  ``pyia.io.get_root()`` set and get the root of each release, with the
+  ``PYIA_<RELEASE>_ROOT`` environment variable (e.g., ``PYIA_DR4_ROOT``) as fallback;
+  ``set_dr4_root()`` and ``get_dr4_root()`` remain as aliases.
+
 Bug fixes
 ---------
 

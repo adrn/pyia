@@ -11,9 +11,13 @@ level-8 HEALPix index (``source_id >> 43``) against the regions' first pixels
 (:func:`region_of`), so a list of sources maps straight to the ``region=<r>/``
 directories to open. Within a region, files are sorted by ``source_id``.
 
-Set the root of the bulk download with the ``PYIA_DR4_ROOT`` environment variable or
-:func:`set_dr4_root` to refer to tables by their archive names, e.g.,
-``read_table("epoch_astrometry", source_id=...)``.
+Set the root of the bulk download with the ``PYIA_<RELEASE>_ROOT`` environment variable
+(e.g., ``PYIA_DR4_ROOT``) or :func:`set_root` to refer to tables by their archive names,
+e.g., ``read_table("epoch_astrometry", source_id=...)``.
+
+Functions that look up a root directory or the region metadata take a ``release``
+keyword argument, which defaults to the latest data release (DR4). Only DR4 has region
+metadata so far.
 """
 
 # Standard library
@@ -36,8 +40,11 @@ import pyarrow.parquet as pq
 from astropy.table import MaskedColumn, Table
 from astropy.utils.data import get_pkg_data_filename
 
+from pyia._releases import LATEST_RELEASE, _check_release
+
 __all__ = [
     "get_dr4_root",
+    "get_root",
     "list_tables",
     "open_dataset",
     "read_parquet",
@@ -47,6 +54,7 @@ __all__ = [
     "region_of",
     "regions",
     "set_dr4_root",
+    "set_root",
     "table_dir",
     "table_files",
 ]
@@ -62,8 +70,11 @@ _NULL_FILL = {"i": -1, "u": 0, "f": np.nan, "b": False}
 # Top-level directories of the bulk download that don't hold DR4 tables
 _SKIP_DIRS = {"subsets", "value_added_catalogs", "metadata"}
 
-_DR4_ROOT_ENV = "PYIA_DR4_ROOT"
-_dr4_root: pathlib.Path | None = None
+# Root directories set with set_root(), keyed by release
+_roots: dict[str, pathlib.Path] = {}
+
+# Bundled region metadata, keyed by release
+_REGION_FILES = {"DR4": "data/regions_DR4.csv"}
 
 PathLike = str | pathlib.Path
 
@@ -71,47 +82,99 @@ PathLike = str | pathlib.Path
 # ---- root of the bulk download ------------------------------------------------------
 
 
+def _root_env(release: str) -> str:
+    """The name of the environment variable with the root directory of a release."""
+    return f"PYIA_{_check_release(release)}_ROOT"
+
+
+def set_root(path: PathLike | None, release: str = LATEST_RELEASE) -> None:
+    """Set the root directory of a local copy of a *Gaia* bulk download.
+
+    This takes precedence over the ``PYIA_<RELEASE>_ROOT`` environment variable (e.g.,
+    ``PYIA_DR4_ROOT``).
+
+    Parameters
+    ----------
+    path
+        The root directory of the bulk download. Pass ``None`` to go back to using the
+        environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default).
+    """
+    release = _check_release(release)
+    if path is None:
+        _roots.pop(release, None)
+    else:
+        _roots[release] = pathlib.Path(path).expanduser()
+
+
+def get_root(
+    root: PathLike | None = None, release: str = LATEST_RELEASE
+) -> pathlib.Path:
+    """The root directory of a *Gaia* bulk download.
+
+    In order of precedence: ``root``, the value set with :func:`set_root`, or the
+    ``PYIA_<RELEASE>_ROOT`` environment variable (e.g., ``PYIA_DR4_ROOT``).
+
+    Parameters
+    ----------
+    root
+        If given, this is returned as a path.
+    release
+        The data release, e.g., ``"DR4"`` (the default).
+
+    Raises
+    ------
+    RuntimeError
+        If no root directory is set for this release.
+    """
+    release = _check_release(release)
+    if root is not None:
+        return pathlib.Path(root).expanduser()
+    if release in _roots:
+        return _roots[release]
+    env_var = _root_env(release)
+    if env := os.environ.get(env_var):
+        return pathlib.Path(env).expanduser()
+    msg = (
+        f"The Gaia {release} root directory is not set: set the {env_var} environment "
+        f"variable, call pyia.io.set_root(path, release={release!r}), or pass a table "
+        "directory path."
+    )
+    raise RuntimeError(msg)
+
+
 def set_dr4_root(path: PathLike | None) -> None:
     """Set the root directory of a local copy of the Gaia DR4 bulk download.
 
-    This takes precedence over the ``PYIA_DR4_ROOT`` environment variable. Pass
-    ``None`` to go back to using the environment variable.
+    An alias of ``set_root(path, release="DR4")``: see :func:`set_root`.
     """
-    global _dr4_root  # noqa: PLW0603
-    _dr4_root = None if path is None else pathlib.Path(path).expanduser()
+    set_root(path, release="DR4")
 
 
 def get_dr4_root(root: PathLike | None = None) -> pathlib.Path:
     """The root directory of the Gaia DR4 bulk download.
 
-    In order of precedence: ``root``, the value set with :func:`set_dr4_root`, or the
-    ``PYIA_DR4_ROOT`` environment variable.
+    An alias of ``get_root(root, release="DR4")``: see :func:`get_root`.
     """
-    if root is not None:
-        return pathlib.Path(root).expanduser()
-    if _dr4_root is not None:
-        return _dr4_root
-    if env := os.environ.get(_DR4_ROOT_ENV):
-        return pathlib.Path(env).expanduser()
-    msg = (
-        "The Gaia DR4 root directory is not set: set the PYIA_DR4_ROOT environment "
-        "variable, call pyia.io.set_dr4_root(path), or pass a table directory path."
-    )
-    raise RuntimeError(msg)
+    return get_root(root, release="DR4")
 
 
 # ---- regions ------------------------------------------------------------------------
 
 
 @functools.cache
-def _region_table() -> tuple[npt.NDArray[np.str_], npt.NDArray[np.int64]]:
-    """Region names and their first level-8 HEALPix pixel, sorted by first pixel.
-
-    From the DR4 file ``metadata/healpix_distribution_dr4_hexEncoded_3500000obj.csv``
-    (``name,first,last``, no header), which is bundled with pyia.
-    """
+def _load_region_table(
+    release: str,
+) -> tuple[npt.NDArray[np.str_], npt.NDArray[np.int64]]:
+    if release not in _REGION_FILES:
+        msg = (
+            f"No region metadata for Gaia {release}: regions are only available for "
+            f"{', '.join(_REGION_FILES)}"
+        )
+        raise ValueError(msg)
     names, first, _ = np.loadtxt(
-        get_pkg_data_filename("data/dr4_regions.csv", package="pyia"),
+        get_pkg_data_filename(_REGION_FILES[release], package="pyia"),
         delimiter=",",
         dtype=str,
         unpack=True,
@@ -121,28 +184,66 @@ def _region_table() -> tuple[npt.NDArray[np.str_], npt.NDArray[np.int64]]:
     return names[order], first[order]
 
 
-def regions() -> tuple[str, ...]:
-    """The 1788 DR4 region names, in ``source_id`` order."""
-    return tuple(_region_table()[0].tolist())
+def _region_table(
+    release: str = LATEST_RELEASE,
+) -> tuple[npt.NDArray[np.str_], npt.NDArray[np.int64]]:
+    """Region names and their first level-8 HEALPix pixel, sorted by first pixel.
+
+    For DR4, from the file ``metadata/healpix_distribution_dr4_hexEncoded_3500000obj.csv``
+    (``name,first,last``, no header), which is bundled with pyia as
+    ``data/regions_DR4.csv``. Only DR4 has region metadata so far: other releases raise
+    a ValueError. The tables are cached.
+    """
+    return _load_region_table(_check_release(release))
 
 
-def region_of(source_id: npt.ArrayLike) -> Any:
-    """The DR4 region name(s) containing the given source ID(s).
+def regions(*, release: str = LATEST_RELEASE) -> tuple[str, ...]:
+    """The region names of a data release, in ``source_id`` order (1788 for DR4).
+
+    Parameters
+    ----------
+    release
+        The data release, e.g., ``"DR4"`` (the default).
+    """
+    return tuple(_region_table(release)[0].tolist())
+
+
+def region_of(source_id: npt.ArrayLike, *, release: str = LATEST_RELEASE) -> Any:
+    """The region name(s) containing the given source ID(s).
 
     This is one ``searchsorted`` of the level-8 HEALPix index (``source_id >> 43``)
     against the first pixel of each region. Invalid IDs are not rejected; they land in
     some region. Returns a string for scalar input and an array of strings otherwise.
+
+    Parameters
+    ----------
+    source_id
+        One or more source IDs.
+    release
+        The data release whose regions to use, e.g., ``"DR4"`` (the default).
     """
-    names, first = _region_table()
+    names, first = _region_table(release)
     hpx8 = np.atleast_1d(np.asarray(source_id, dtype=np.int64)) >> 43
     out = names[np.searchsorted(first, hpx8, side="right") - 1]
     return str(out[0]) if np.ndim(source_id) == 0 else out
 
 
-def region_names(source_id: npt.ArrayLike) -> list[str]:
-    """The sorted, unique DR4 region names that contain the input source IDs."""
+def region_names(
+    source_id: npt.ArrayLike, *, release: str = LATEST_RELEASE
+) -> list[str]:
+    """The sorted, unique region names that contain the input source IDs.
+
+    Parameters
+    ----------
+    source_id
+        One or more source IDs.
+    release
+        The data release whose regions to use, e.g., ``"DR4"`` (the default).
+    """
     sid = np.unique(np.asarray(source_id, dtype=np.int64))
-    return sorted(np.unique(region_of(sid)).tolist()) if sid.size else []
+    if not sid.size:
+        return []
+    return sorted(np.unique(region_of(sid, release=release)).tolist())
 
 
 # ---- locating tables and files ------------------------------------------------------
@@ -178,36 +279,57 @@ def _list_tables(root: pathlib.Path) -> dict[str, pathlib.Path]:
     return out
 
 
-def list_tables(root: PathLike | None = None) -> dict[str, pathlib.Path]:
-    """``{archive_table_name: directory}`` for the tables in the DR4 bulk download.
+def list_tables(
+    root: PathLike | None = None, *, release: str = LATEST_RELEASE
+) -> dict[str, pathlib.Path]:
+    """``{archive_table_name: directory}`` for the tables in a bulk download.
 
     Names are snake_case archive names, e.g., ``gaia_source``, ``epoch_astrometry``,
     ``nss_two_body_orbit_supp``. Only the top two directory levels are listed.
+
+    Parameters
+    ----------
+    root
+        The root directory, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default).
     """
-    return dict(_list_tables(get_dr4_root(root)))
+    return dict(_list_tables(get_root(root, release=release)))
 
 
-def table_dir(table: PathLike, root: PathLike | None = None) -> pathlib.Path:
+def table_dir(
+    table: PathLike, root: PathLike | None = None, *, release: str = LATEST_RELEASE
+) -> pathlib.Path:
     """The directory (or file) of a table.
 
-    ``table`` can be an existing path (a table directory or parquet file), an archive
-    table name (``"epoch_astrometry"``), or a path relative to the DR4 root
-    (``"Astrometry/EpochAstrometry"``).
+    Parameters
+    ----------
+    table
+        An existing path (a table directory or parquet file), an archive table name
+        (``"epoch_astrometry"``), or a path relative to the root of the release
+        (``"Astrometry/EpochAstrometry"``).
+    root
+        The root directory, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default).
     """
     p = pathlib.Path(table).expanduser()
     if p.exists():
         return p
+    release = _check_release(release)
     try:
-        dr4_root = get_dr4_root(root)
+        rel_root = get_root(root, release=release)
     except RuntimeError as err:
-        msg = f"{table} does not exist. To read DR4 tables by name, {err}"
+        msg = f"{table} does not exist. To read {release} tables by name, {err}"
         raise FileNotFoundError(msg) from None
-    if (dr4_root / p).exists():
-        return dr4_root / p
-    tables = _list_tables(dr4_root)
+    if (rel_root / p).exists():
+        return rel_root / p
+    tables = _list_tables(rel_root)
     if str(table) in tables:
         return tables[str(table)]
-    msg = f"Unknown DR4 table {table!r}: see pyia.io.list_tables()"
+    msg = f"Unknown {release} table {table!r}: see pyia.io.list_tables()"
     raise FileNotFoundError(msg)
 
 
@@ -253,14 +375,28 @@ def table_files(
     table: PathLike,
     regions: list[str] | None = None,
     root: PathLike | None = None,
+    *,
+    release: str = LATEST_RELEASE,
 ) -> list[pathlib.Path]:
     """Sorted parquet files of a table, optionally only those in the given regions.
 
     With ``regions``, only those regions' directories are listed. Otherwise, the files
-    are read from the table's ``_MD5SUM.txt`` if it has one, or else every region is
-    listed. The directory tree is never crawled recursively.
+    are read from the table's ``_MD5SUM.txt`` if it has one, or else every region of
+    ``release`` is listed. The directory tree is never crawled recursively.
+
+    Parameters
+    ----------
+    table
+        A table name or path, see :func:`table_dir`.
+    regions
+        Only list the files in these regions.
+    root
+        The root directory, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default).
     """
-    tdir = table_dir(table, root)
+    tdir = table_dir(table, root, release=release)
     if tdir.is_file():
         return [tdir]
     if regions is not None:
@@ -274,7 +410,9 @@ def table_files(
             for e in _ls(_data_dir(tdir))
             if e.name.endswith(".parquet")
         )
-    return sorted(f for r in _region_table()[0] for f in _region_files(tdir, str(r)))
+    return sorted(
+        f for r in _region_table(release)[0] for f in _region_files(tdir, str(r))
+    )
 
 
 # ---- reading ------------------------------------------------------------------------
@@ -411,6 +549,7 @@ def _read_ids(
     filters: ds.Expression | None,
     id_column: str = "source_id",
     workers: int = 8,
+    release: str = LATEST_RELEASE,
 ) -> tuple[pa.Table, pathlib.Path | None]:
     """Rows of a table whose ``id_column`` is in ``ids`` (sorted, unique int64).
 
@@ -426,13 +565,13 @@ def _read_ids(
         return _dataset(files).to_table(columns=columns, filter=expr)
 
     if tdir.is_file() or not _is_partitioned(tdir):
-        files = [tdir] if tdir.is_file() else table_files(tdir)
+        files = [tdir] if tdir.is_file() else table_files(tdir, release=release)
         if not files:
             msg = f"No parquet files found in {tdir}"
             raise FileNotFoundError(msg)
         return scan(files, ids), files[0]
 
-    regs = region_of(ids)
+    regs = region_of(ids, release=release)
     cells = np.unique(regs)
 
     def work(reg: str) -> list[tuple[pa.Table, pathlib.Path]]:
@@ -479,14 +618,15 @@ def read_table(
     workers: int = 8,
     as_arrow: bool = False,
     root: PathLike | None = None,
+    release: str = LATEST_RELEASE,
 ) -> Table | pa.Table:
     """Read rows of a Gaia DR4 table, quickly when selecting by ``source_id``.
 
     Parameters
     ----------
     table
-        An archive table name (e.g., ``"epoch_astrometry"``, which needs the DR4 root,
-        see :func:`set_dr4_root`), a path relative to the DR4 root
+        An archive table name (e.g., ``"epoch_astrometry"``, which needs the root of the
+        release, see :func:`set_root`), a path relative to the root
         (``"Astrometry/EpochAstrometry"``), or the path to a table directory or a
         parquet file.
     source_id
@@ -514,14 +654,17 @@ def read_table(
         Return a :class:`pyarrow.Table` instead of an :class:`astropy.table.Table`
         with units and masked null values.
     root
-        The DR4 root directory, overriding :func:`set_dr4_root` and the
-        ``PYIA_DR4_ROOT`` environment variable.
+        The root directory, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default). This selects the root
+        directory and the region metadata.
     """
-    tdir = table_dir(table, root)
+    tdir = table_dir(table, root, release=release)
     filters = _as_expression(filters)
 
     if source_id is None:
-        files = table_files(tdir)
+        files = table_files(tdir, release=release)
         if not files:
             msg = f"No parquet files found in {tdir}"
             raise FileNotFoundError(msg)
@@ -529,7 +672,9 @@ def read_table(
         return _finalize(pa_tbl, files[0], as_arrow)
 
     ids = np.unique(np.asarray(source_id, dtype=np.int64))
-    pa_tbl, unit_file = _read_ids(tdir, ids, columns, filters, id_column, workers)
+    pa_tbl, unit_file = _read_ids(
+        tdir, ids, columns, filters, id_column, workers, release=release
+    )
     return _finalize(pa_tbl, unit_file, as_arrow)
 
 
@@ -541,13 +686,14 @@ def read_region(
     *,
     as_arrow: bool = False,
     root: PathLike | None = None,
+    release: str = LATEST_RELEASE,
 ) -> Table | pa.Table:
     """Read one region of a DR4 table (see :func:`regions` and :func:`region_of`).
 
     This is the natural unit of work for passes over a full table. Parameters are as
     for :func:`read_table`.
     """
-    files = table_files(table, [region], root=root)
+    files = table_files(table, [region], root=root, release=release)
     if not files:
         msg = f"No files for region {region!r} in {table}"
         raise FileNotFoundError(msg)
@@ -555,7 +701,9 @@ def read_region(
     return _finalize(pa_tbl, files[0], as_arrow)
 
 
-def open_dataset(path: PathLike, filters: Any = None) -> ds.Dataset:
+def open_dataset(
+    path: PathLike, filters: Any = None, *, release: str = LATEST_RELEASE
+) -> ds.Dataset:
     """A lazy :class:`pyarrow.dataset.Dataset` over a parquet file, a directory of
     parquet files, or a DR4 table (see :func:`table_dir`).
 
@@ -572,11 +720,14 @@ def open_dataset(path: PathLike, filters: Any = None) -> ds.Dataset:
         Row filter, either a :class:`pyarrow.dataset.Expression` or a list of tuples in
         the DNF format accepted by :func:`pyarrow.parquet.read_table`. It is applied
         lazily, with :meth:`pyarrow.dataset.Dataset.filter`.
+    release
+        The data release, e.g., ``"DR4"`` (the default), for table names and for the
+        region metadata.
     """
-    tdir = table_dir(path)
+    tdir = table_dir(path, release=release)
     if tdir.is_dir() and _is_partitioned(tdir):
         dset = ds.dataset(
-            [str(f) for f in table_files(tdir)],
+            [str(f) for f in table_files(tdir, release=release)],
             format="parquet",
             partitioning=_REGION_PARTITIONING,
             partition_base_dir=str(_data_dir(tdir)),
@@ -596,11 +747,13 @@ def read_parquet(
     columns: list[str] | None = None,
     filters: Any = None,
     source_id: npt.ArrayLike | None = None,
+    *,
+    release: str = LATEST_RELEASE,
 ) -> Table:
     """Read a parquet file or a (Hive-partitioned) directory of parquet files.
 
     For Gaia DR4 tables, pass the table directory (e.g., ``.../GaiaSource``) or, if the
-    DR4 root is set (see :func:`set_dr4_root`), the archive table name.
+    DR4 root is set (see :func:`set_root`), the archive table name.
 
     Parameters
     ----------
@@ -618,16 +771,19 @@ def read_parquet(
         Only read rows with these source IDs, with :func:`read_table`. Only the
         regions and files that can contain these sources are read, and the
         ``region`` column is not added.
+    release
+        The data release, e.g., ``"DR4"`` (the default), for table names and for the
+        region metadata.
     """
-    path = table_dir(path)
+    path = table_dir(path, release=release)
     filters = _as_expression(filters)
 
     if source_id is not None:
         ids = np.unique(np.asarray(source_id, dtype=np.int64))
-        pa_tbl, unit_file = _read_ids(path, ids, columns, filters)
+        pa_tbl, unit_file = _read_ids(path, ids, columns, filters, release=release)
         return _finalize(pa_tbl, unit_file, as_arrow=False)
 
-    dset = open_dataset(path, filters)
+    dset = open_dataset(path, filters, release=release)
     tbl = _finalize(dset.to_table(columns=columns), dset.schema, as_arrow=False)
 
     if "region" in tbl.colnames and np.all(getattr(tbl["region"], "mask", False)):

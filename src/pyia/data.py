@@ -21,10 +21,11 @@ from astropy.table import Column, Table
 from astropy.time import Time, TimeDelta
 from astropy.timeseries import TimeSeries
 
+from pyia._releases import LATEST_RELEASE
 from pyia.extinction import get_ext_dr2_Babusiaux
 from pyia.io import _as_expression, _finalize, _footer_units, open_dataset, read_parquet
 
-__all__ = ["REF_EPOCH", "RVS_WAVELENGTH", "GaiaData", "gaia_time"]
+__all__ = ["LATEST_RELEASE", "REF_EPOCH", "RVS_WAVELENGTH", "GaiaData", "gaia_time"]
 
 length = u.get_physical_type("length")
 angle = u.get_physical_type("angle")
@@ -93,20 +94,22 @@ REF_EPOCH = {
     "DR3": Time(2016.0, format="jyear", scale="tcb"),
     "DR4": Time(2017.5, format="jyear", scale="tcb"),
 }
-LATEST_RELEASE = "DR4"
 
 # The zero point of Gaia epoch times
 _J2010_TCB = Time(2455197.5, format="jd", scale="tcb")
 
-# Time columns of the DR4 epoch tables, in the order get_time_since_ref_epoch() looks
-# for them. All count from J2010.0 (TCB): obs_time_tcb in ns, the others in days.
-_EPOCH_TIME_COLNAMES = (
-    "g_obs_time",
-    "bp_obs_time",
-    "rp_obs_time",
-    "obs_time_rv",
-    "obs_time_tcb",
-)
+# Time columns of the epoch tables, keyed by release, in the order
+# get_time_since_ref_epoch() looks for them. For DR4, all count from J2010.0 (TCB):
+# obs_time_tcb in ns, the others in days.
+_EPOCH_TIME_COLNAMES = {
+    "DR4": (
+        "g_obs_time",
+        "bp_obs_time",
+        "rp_obs_time",
+        "obs_time_rv",
+        "obs_time_tcb",
+    ),
+}
 
 # DR4 RVS spectra (mean and epoch) are sampled on this fixed wavelength grid
 RVS_WAVELENGTH = (846.0 + 0.025 * np.arange(961)) * u.nm
@@ -1048,13 +1051,12 @@ class GaiaData:
             ``obs_time_tcb``).
         """
         if time_colname is None:
-            time_colname = next(
-                (c for c in _EPOCH_TIME_COLNAMES if c in self.colnames), None
-            )
+            colnames = _EPOCH_TIME_COLNAMES[LATEST_RELEASE]
+            time_colname = next((c for c in colnames if c in self.colnames), None)
             if time_colname is None:
                 msg = (
                     "No time column found: pass time_colname (one of "
-                    f"{', '.join(_EPOCH_TIME_COLNAMES)} is used by default)"
+                    f"{', '.join(colnames)} is used by default)"
                 )
                 raise ValueError(msg)
 

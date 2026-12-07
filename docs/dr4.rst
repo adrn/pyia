@@ -30,7 +30,13 @@ environment variable or in Python:
 
 .. code-block:: python
 
-    pyia.io.set_dr4_root("/path/to/gaia/dr4")
+    pyia.io.set_root("/path/to/gaia/dr4")  # or set_root(..., release="DR4")
+
+Roots are set per data release: the environment variable is ``PYIA_<RELEASE>_ROOT``,
+and :func:`pyia.io.set_root` and :func:`pyia.io.get_root` take a ``release`` argument,
+which defaults to the latest release (DR4). So do the functions below that look up a
+table by name or a source's region. ``set_dr4_root()`` and ``get_dr4_root()`` are
+aliases for the DR4 root.
 
 You can then refer to tables by their archive names, which are the snake_case versions
 of the directory names. :func:`pyia.io.list_tables` lists them:
