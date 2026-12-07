@@ -229,8 +229,37 @@ Epoch radial velocities are also returned as time series. Their time column is
     ts = rvs[source_ids[0]]
     ts["radial_velocity"]  # Quantity, km / s
 
-Only some sources have epoch radial velocities: check ``has_epoch_rv`` in
-``all_source_flags``.
+Only sources with G_RVS,ext ≤ 14 have epoch radial velocities: check
+``has_epoch_rvs`` (a class from 0 to 3) in ``all_source_flags``, not ``has_epoch_rv``,
+which is broken in DR4.
+
+Selecting epochs
+^^^^^^^^^^^^^^^^
+
+:mod:`pyia.rv` cleans and selects epoch radial velocities.
+:func:`~pyia.rv.epoch_rvs` takes rows of ``rvs_epoch_parameters_single`` (an astropy
+or pyarrow table, or a :class:`~pyia.GaiaData`) and returns an astropy table of the
+transits with a finite RV, error and time, sorted by source and time.
+:func:`~pyia.rv.select_rv_epochs` returns a boolean mask from the ``rv_invalid_reason``
+bitmask:
+
+.. code-block:: python
+
+    from pyia import rv
+
+    raw = pyia.read_table("rvs_epoch_parameters_single", source_id=source_ids)
+    tbl = rv.epoch_rvs(raw, valid_only=False)
+    tbl = tbl[rv.select_rv_epochs(tbl["radial_velocity"], tbl["rv_invalid_reason"])]
+
+Most invalidations were set after the epochs were combined (in DR4, only bits 8, 15
+and 62 removed a transit from the combined RV), so ``rv_validity_flag`` is often too
+strict for one star. The default ``policy="hard"`` drops only broken epochs
+(``rv.RV_HARD_BITS``) and keeps the post-processing outliers (bit 9). Keep them for
+binaries with K ≳ tens of km/s, and pass ``drop_outliers=True`` for sources with
+K ≪ σ_RV, such as planet hosts. ``policy="dpac_valid"`` keeps only epochs with
+``rv_invalid_reason == 0``. Pass it the source-level ``all_source_rvs.rv_invalid_reason``
+as ``source_invalid_reason``: bits 1, 13 and 62 were not propagated to the epochs of
+~36.7k potential SB2s.
 
 
 RVS spectra
