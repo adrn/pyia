@@ -94,6 +94,13 @@ New features
   (``within_transit_residuals()``, ``transit_reference()``), rectangular per-transit
   arrays (``transit_matrix()``), and one row per CCD (``explode_ccd()``).
 
+- Added ``pyia.nss`` for non-single-star solutions: the parameter order of every DR4
+  ``solution_type`` (``NSS_PARAMETERS``, keyed by release), ``nss_parameter_names()``,
+  covariance matrices from ``correlations`` for one solution (``nss_covariance()``) or
+  many (``nss_covariances()``), ``is_astrometric_solution()``, and
+  ``nss_ccd_mask()``, which aligns ``nss_epoch_flags`` with epoch astrometry transits
+  for ``GaiaData.average_transits(ccd_mask=...)``.
+
 Bug fixes
 ---------
 
