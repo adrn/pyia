@@ -14,6 +14,8 @@ Breaking changes
 
 - ``pyarrow`` and ``specutils`` are now required dependencies.
 
+- ``astropy_healpix`` is now a required dependency, for ``pyia.io.cone_search()``.
+
 - ``GaiaData`` opens parquet files, directories, and DR4 tables lazily: ``.data`` is a
   ``pyarrow.dataset.Dataset`` (not an astropy ``Table``) until the first time values
   are needed, which loads the selected rows and columns once, in place. Call
@@ -100,6 +102,20 @@ New features
   many (``nss_covariances()``), ``is_astrometric_solution()``, and
   ``nss_ccd_mask()``, which aligns ``nss_epoch_flags`` with epoch astrometry transits
   for ``GaiaData.average_transits(ccd_mask=...)``.
+
+- Added ``pyia.io.cone_search()``, which reads the rows of a source-level table within
+  a radius of a sky position, opening only the regions that the cone touches.
+
+- Added ``pyia.io.match_ids()``, which matches DR3 source IDs to DR4 with the local
+  ``dr3_neighbourhood`` table: one row per input ID with the chosen match, its
+  separation and magnitude difference, and the number of candidates.
+
+- Added ``pyia.io.take_rows()``, which reads the rows of a source-level table aligned
+  with a list of source IDs (masked where an ID is null or missing), and
+  ``pyia.io.align_by_id()``, which aligns any astropy or pyarrow table to a list of IDs.
+
+- ``pyia.io.arrow_to_astropy()`` converts a pyarrow table to an astropy table without
+  pandas, with null values masked.
 
 Bug fixes
 ---------

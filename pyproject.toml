@@ -27,6 +27,7 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
   "astropy",
+  "astropy_healpix",
   "numpy",
   "pandas",
   "pyarrow",
@@ -120,6 +121,7 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = [
   "astropy.*",
+  "astropy_healpix.*",
   "numpy.*",
   "astroquery.*",
   "dustmaps.*",

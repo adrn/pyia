@@ -100,6 +100,86 @@ sorted by ``source_id``, so the files that hold the sources are found by bisecti
 ``source_id`` filter. Up to ``workers`` regions (8 by default) are read at once.
 
 
+Cone searches
+-------------
+
+:func:`pyia.io.cone_search` reads the rows of a source-level table within a radius of a
+sky position. Positions and the radius can be numbers in degrees or angular quantities:
+
+.. code-block:: python
+
+    tbl = pyia.io.cone_search(
+        "gaia_source",
+        ra=246.082 * u.deg,
+        dec=-67.857 * u.deg,
+        radius=30 * u.arcsec,
+        columns=["source_id", "parallax", "phot_g_mean_mag"],
+    )
+
+Only the regions that the cone touches are read: :mod:`pyia` finds the level-12 HEALPix
+pixels that overlap the cone (with ``astropy_healpix``), and maps them to regions with
+:func:`pyia.io.region_of`. Within those regions, a box in RA and Dec around the cone is
+used as a row filter, and the rows are then cut on their exact angular separation from
+the center. The ``ra`` and ``dec`` columns are always read; use ``ra_col`` and
+``dec_col`` for tables that name them differently. The positions are compared as they
+are in the table, at its reference epoch (J2017.5 for DR4), without applying proper
+motions. If no rows are in the cone, the result is an empty table. ``filters`` and
+``as_arrow`` work as for :func:`pyia.io.read_table`.
+
+
+Matching DR3 sources to DR4
+---------------------------
+
+DR4 sources have new ``source_id`` values. The DR4 table ``dr3_neighbourhood`` lists DR4
+candidates for each DR3 source, and :func:`pyia.io.match_ids` reads it from the bulk
+download to choose at most one match for each DR3 ``source_id``. The result has one row
+per input ID, in the input order, so it lines up with the catalog the IDs came from:
+
+.. code-block:: python
+
+    dr3_ids = catalog["source_id"]  # e.g., a FITS table of DR3 sources
+    m = pyia.io.match_ids(dr3_ids)  # from_release="DR3", to_release="DR4"
+    m["source_id"]  # DR4 source IDs, masked where there is no match
+
+Only candidates flagged ``probable_match`` (a separation of less than 60 mas and a G
+magnitude difference between −0.25 and 0.35 mag) are used by default. Among them, the
+closest one wins, then the one with the smallest absolute ``magnitude_difference`` (DR4
+minus DR3 G). Pass ``probable_only=False`` to keep the best candidate even when it isn't
+a probable match. The result also has the ``angular_distance`` (mas),
+``magnitude_difference`` and ``proper_motion_propagation`` of the chosen match, the
+number of candidates (``n_candidates``) and of probable ones (``n_probable``) for each
+DR3 source, and ``n_dr3_per_dr4``: the number of input sources with the same DR4 match
+(more than 1 means DR4 merged them).
+
+Some DR3 sources have no match even though DR4 detected them:
+
+* ``dr3_neighbourhood`` only links to sources in DR4 ``gaia_source``. A source that DR4
+  has only in the ``all_source_*`` tables has no candidates.
+* The table is split into regions by DR4 ``source_id``, but the regions to read are
+  chosen from the DR3 IDs. A DR3 source near the edge of a region whose DR4 counterpart
+  is in the neighbouring region comes back unmatched.
+
+:func:`pyia.io.take_rows` then reads the DR4 rows of any table with one row per source,
+aligned with the same rows (masked where there is no match or no row). Combined with
+:func:`astropy.table.hstack`, this puts DR4 columns next to a DR3 catalog:
+
+.. code-block:: python
+
+    from astropy.table import hstack
+
+    dr4 = pyia.io.take_rows(
+        "gaia_source",
+        m["source_id"],
+        columns=["parallax", "parallax_error", "pmra", "pmdec"],
+        prefix="dr4_",
+    )
+    combined = hstack([catalog, dr4])
+
+:func:`pyia.io.align_by_id` does the alignment step for any table you already have,
+either an astropy or a pyarrow table. :func:`pyia.io.arrow_to_astropy` converts a
+pyarrow table to an astropy table, with null values masked.
+
+
 Selecting sources from a large table
 ------------------------------------
 
