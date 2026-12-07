@@ -470,6 +470,7 @@ at least 5 CCDs; and average per field-of-view transit. With ``average_transits`
             "parallax_factor_al",
             "centroid_pos_al",
             "centroid_pos_error_al",
+            "used_by_agis_al",
             "ccd_proc_flags",
         ],
     )
