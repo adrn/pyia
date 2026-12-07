@@ -21,7 +21,7 @@ from astropy.table import Column, Table
 from astropy.time import Time, TimeDelta
 from astropy.timeseries import TimeSeries
 
-from pyia._releases import LATEST_RELEASE
+from pyia._releases import LATEST_RELEASE, _neighbourhood_table
 from pyia.extinction import get_ext_dr2_Babusiaux
 from pyia.io import _as_expression, _finalize, _footer_units, open_dataset, read_parquet
 
@@ -459,16 +459,6 @@ class GaiaData:
             An instance of this object.
         """
 
-        join_tables = {
-            "dr1": {"dr2": "gaiadr2.dr1_neighbourhood"},
-            "dr2": {
-                "edr3": "gaiaedr3.dr2_neighbourhood",
-                "dr3": "gaiadr3.dr2_neighbourhood",
-            },
-            "dr3": {"dr4": "gaiadr4.dr3_neighbourhood"},
-        }
-        source_id_prefixes = {"edr3": "dr3"}
-
         if source_id_dr is None:
             source_id_dr = LATEST_RELEASE.lower()
 
@@ -482,25 +472,19 @@ class GaiaData:
             """
             return cls.from_query(query_str, **kwargs)
 
-        dr_a, dr_b = sorted([source_id_dr, data_dr])
-
         try:
-            join_table = join_tables[dr_a][dr_b]
+            join_table, source_id_col, data_col = _neighbourhood_table(
+                source_id_dr, data_dr
+            )
         except KeyError as err:
             msg = f"Failed to find join table for {source_id_dr} to {data_dr}"
             raise KeyError(msg) from err
 
-        def join_col(dr: str) -> str:
-            # gaiadr4.dr3_neighbourhood names its DR4 column just "source_id"
-            if dr == "dr4":
-                return "source_id"
-            return f"{source_id_prefixes.get(dr, dr)}_source_id"
-
         query_str = f"""
             SELECT * FROM gaia{data_dr}.gaia_source AS gaia
             JOIN {join_table} AS old_gaia
-                ON gaia.source_id = old_gaia.{join_col(data_dr)}
-            WHERE old_gaia.{join_col(source_id_dr)} = {source_id}
+                ON gaia.source_id = old_gaia.{data_col}
+            WHERE old_gaia.{source_id_col} = {source_id}
         """
         return cls.from_query(query_str, **kwargs)
 

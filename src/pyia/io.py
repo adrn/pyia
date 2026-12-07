@@ -39,13 +39,18 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 from astropy.table import MaskedColumn, Table
 from astropy.utils.data import get_pkg_data_filename
+from astropy_healpix import HEALPix
 
-from pyia._releases import LATEST_RELEASE, _check_release
+from pyia._releases import LATEST_RELEASE, _check_release, _neighbourhood_table
 
 __all__ = [
+    "align_by_id",
+    "arrow_to_astropy",
+    "cone_search",
     "get_dr4_root",
     "get_root",
     "list_tables",
+    "match_ids",
     "open_dataset",
     "read_parquet",
     "read_region",
@@ -57,6 +62,7 @@ __all__ = [
     "set_root",
     "table_dir",
     "table_files",
+    "take_rows",
 ]
 
 # Force region names to stay strings: inference would turn "021" into 21
@@ -435,7 +441,27 @@ def _footer_units(src: PathLike | pa.Schema) -> dict[str, str]:
     return units
 
 
-def _to_astropy(pa_tbl: pa.Table) -> Table:
+def arrow_to_astropy(pa_tbl: pa.Table) -> Table:
+    """Convert a :class:`pyarrow.Table` to an :class:`astropy.table.Table`.
+
+    This doesn't need pandas. Columns with null values become
+    :class:`~astropy.table.MaskedColumn`, with the null entries masked and filled with
+    NaN for floats, -1 for signed and 0 for unsigned integers, ``False`` for booleans,
+    and empty strings for strings. Dictionary-encoded columns are decoded. List columns
+    of equal-length arrays (e.g., spectra or per-CCD values) become 2D columns; ragged
+    lists or lists with nulls become object columns. No units are attached (see
+    :func:`read_table`, which adds units from the parquet metadata).
+
+    Parameters
+    ----------
+    pa_tbl
+        The table to convert.
+
+    Returns
+    -------
+    `~astropy.table.Table`
+        The converted table.
+    """
     tbl = Table()
     for name, pa_col in zip(pa_tbl.column_names, pa_tbl.columns, strict=True):
         col = pa_col
@@ -471,6 +497,10 @@ def _to_astropy(pa_tbl: pa.Table) -> Table:
     return tbl
 
 
+# Private alias, kept for code that imported it before arrow_to_astropy was public
+_to_astropy = arrow_to_astropy
+
+
 def _finalize(
     pa_tbl: pa.Table, unit_source: PathLike | pa.Schema | None, as_arrow: bool
 ) -> Table | pa.Table:
@@ -478,7 +508,7 @@ def _finalize(
     schema), unless as_arrow."""
     if as_arrow:
         return pa_tbl
-    tbl = _to_astropy(pa_tbl)
+    tbl = arrow_to_astropy(pa_tbl)
     if unit_source is not None:
         for name, unit in _footer_units(unit_source).items():
             if name in tbl.colnames:
@@ -588,24 +618,32 @@ def _read_ids(
 
     if not parts:
         # No files hold these ids: return an empty table with the table's schema
-        any_file = next(
-            (
-                f
-                for e in _ls(_data_dir(tdir))
-                if e.name.startswith("region=")
-                for f in _region_files(tdir, e.name.removeprefix("region="))[:1]
-            ),
-            None,
-        )
-        if any_file is None:
-            msg = f"No parquet files found in {tdir}"
-            raise FileNotFoundError(msg)
-        schema = _dataset([any_file]).schema
-        names = schema.names if columns is None else columns
-        return schema.empty_table().select(names), any_file
+        return _empty_table(tdir, columns)
 
     tbl = pa.concat_tables([t for t, _ in parts], promote_options="permissive")
     return tbl, parts[0][1]
+
+
+def _empty_table(
+    tdir: pathlib.Path, columns: list[str] | None
+) -> tuple[pa.Table, pathlib.Path]:
+    """An empty table with the schema of a region-partitioned table, and the file the
+    schema was read from."""
+    any_file = next(
+        (
+            f
+            for e in _ls(_data_dir(tdir))
+            if e.name.startswith("region=")
+            for f in _region_files(tdir, e.name.removeprefix("region="))[:1]
+        ),
+        None,
+    )
+    if any_file is None:
+        msg = f"No parquet files found in {tdir}"
+        raise FileNotFoundError(msg)
+    schema = _dataset([any_file]).schema
+    names = schema.names if columns is None else columns
+    return schema.empty_table().select(names), any_file
 
 
 def read_table(
@@ -790,3 +828,493 @@ def read_parquet(
         del tbl["region"]
 
     return tbl
+
+
+# ---- cone search --------------------------------------------------------------------
+
+# The HEALPix level-12 grid whose (nested) index is encoded in source_id >> 35
+_SOURCE_ID_HEALPIX = HEALPix(nside=2**12, order="nested")
+
+
+def _degrees(value: Any) -> float:
+    """A float in degrees, from a number in degrees or an angular Quantity."""
+    if isinstance(value, u.Quantity):
+        return float(value.to_value(u.deg))
+    return float(value)
+
+
+def _float_values(col: pa.ChunkedArray | pa.Array) -> npt.NDArray[np.float64]:
+    """A numeric pyarrow column as float64 values, with NaN for nulls."""
+    return np.asarray(
+        pc.cast(col, pa.float64()).fill_null(np.nan).to_numpy(), dtype=np.float64
+    )
+
+
+def _cone_box(
+    ra: float, dec: float, radius: float, ra_col: str, dec_col: str
+) -> ds.Expression:
+    """A RA/Dec box filter that holds the cone (no RA cut near the poles)."""
+    expr = (ds.field(dec_col) >= dec - radius) & (ds.field(dec_col) <= dec + radius)
+    if abs(dec) + radius >= 89.0:
+        return expr
+    # The cone's half-width in RA is at most radius / cos(|dec| + radius)
+    dra = radius / np.cos(np.radians(abs(dec) + radius))
+    if dra >= 180.0:
+        return expr
+    lo, hi = ra - dra, ra + dra
+    ra_f = ds.field(ra_col)
+    if lo < 0.0:  # the box wraps through RA = 0
+        return expr & ((ra_f >= lo + 360.0) | (ra_f <= hi))
+    if hi > 360.0:
+        return expr & ((ra_f >= lo) | (ra_f <= hi - 360.0))
+    return expr & (ra_f >= lo) & (ra_f <= hi)
+
+
+def cone_search(
+    table: PathLike,
+    ra: float | u.Quantity,
+    dec: float | u.Quantity,
+    radius: float | u.Quantity,
+    columns: list[str] | None = None,
+    filters: Any = None,
+    *,
+    ra_col: str = "ra",
+    dec_col: str = "dec",
+    workers: int = 8,
+    as_arrow: bool = False,
+    root: PathLike | None = None,
+    release: str = LATEST_RELEASE,
+) -> Table | pa.Table:
+    """Read the rows of a source-level table within a radius of a sky position.
+
+    The level-12 HEALPix pixels that touch the cone are found with
+    :meth:`astropy_healpix.HEALPix.cone_search_lonlat`, with the radius padded by one
+    pixel (about 52 arcsec), because that method can miss pixels that the cone only
+    clips. The pixels are mapped to regions with :func:`region_of`, and only those
+    regions are read. A RA/Dec box around the cone is pushed down to the parquet
+    reader as a row filter (handling the wrap at RA = 0, and without a RA cut within
+    1 degree of a pole), and the rows are then cut on their exact angular separation.
+
+    Parameters
+    ----------
+    table
+        A table name or path, see :func:`table_dir`. The table must have the region
+        layout and be keyed by ``source_id`` (e.g., ``gaia_source``), or be a single
+        parquet file or a directory without regions, which are read in full.
+    ra, dec
+        The center of the cone, as numbers in degrees or as angular quantities.
+    radius
+        The radius of the cone, as a number in degrees or an angular quantity.
+    columns
+        Columns to read. Defaults to all. ``ra_col`` and ``dec_col`` are always
+        included.
+    filters
+        Extra row filter, as for :func:`read_table`.
+    ra_col, dec_col
+        The names of the RA and Dec columns, in degrees, at the epoch of the
+        positions in the table (no proper motion is applied).
+    workers
+        The number of regions read in parallel (threads).
+    as_arrow
+        Return a :class:`pyarrow.Table` instead of an :class:`astropy.table.Table`
+        with units and masked null values.
+    root
+        The root directory, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default). This selects the root
+        directory and the region metadata.
+
+    Returns
+    -------
+    `~astropy.table.Table` or `pyarrow.Table`
+        The rows within the cone, in no particular order. This is an empty table (with
+        the table's columns) if no rows are in the cone.
+    """
+    ra0 = _degrees(ra) % 360.0
+    dec0 = _degrees(dec)
+    rad = min(_degrees(radius), 180.0)
+    if not -90.0 <= dec0 <= 90.0:
+        msg = f"dec must be between -90 and 90 degrees, got {dec0}"
+        raise ValueError(msg)
+    if not rad >= 0.0:
+        msg = f"radius must not be negative, got {rad}"
+        raise ValueError(msg)
+
+    if columns is not None:
+        columns = [*columns, *(c for c in (ra_col, dec_col) if c not in columns)]
+    expr = _cone_box(ra0, dec0, rad, ra_col, dec_col)
+    extra = _as_expression(filters)
+    if extra is not None:
+        expr = expr & extra
+
+    tdir = table_dir(table, root, release=release)
+    parts: list[tuple[pa.Table, pathlib.Path]]
+    if tdir.is_file() or not _is_partitioned(tdir):
+        files = table_files(tdir, release=release)
+        if not files:
+            msg = f"No parquet files found in {tdir}"
+            raise FileNotFoundError(msg)
+        parts = [(_dataset(files).to_table(columns=columns, filter=expr), files[0])]
+    else:
+        # cone_search_lonlat can miss pixels that the cone only clips: pad by a pixel
+        pad = _SOURCE_ID_HEALPIX.pixel_resolution.to_value(u.deg)
+        pix = _SOURCE_ID_HEALPIX.cone_search_lonlat(
+            ra0 * u.deg, dec0 * u.deg, min(rad + pad, 180.0) * u.deg
+        )
+        hpx12 = np.asarray(pix, dtype=np.int64)
+        cells = np.unique(region_of(hpx12 << 35, release=release))
+
+        def work(reg: str) -> list[tuple[pa.Table, pathlib.Path]]:
+            files = _region_files(tdir, str(reg))
+            if not files:
+                return []
+            return [(_dataset(files).to_table(columns=columns, filter=expr), files[0])]
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            parts = [p for ps in ex.map(work, cells) for p in ps]
+
+    if not parts:
+        pa_tbl, unit_file = _empty_table(tdir, columns)
+        return _finalize(pa_tbl, unit_file, as_arrow)
+
+    pa_tbl = pa.concat_tables([t for t, _ in parts], promote_options="permissive")
+    ra1 = np.radians(_float_values(pa_tbl[ra_col]))
+    dec1 = np.radians(_float_values(pa_tbl[dec_col]))
+    r0, d0 = np.radians(ra0), np.radians(dec0)
+    # Haversine formula: accurate for small separations, unlike the cosine formula
+    hav = (
+        np.sin((dec1 - d0) / 2) ** 2
+        + np.cos(d0) * np.cos(dec1) * np.sin((ra1 - r0) / 2) ** 2
+    )
+    keep = hav <= np.sin(np.radians(rad) / 2) ** 2
+    return _finalize(pa_tbl.filter(pa.array(keep)), parts[0][1], as_arrow)
+
+
+# ---- aligning rows to a list of IDs -------------------------------------------------
+
+
+def _ids_and_valid(
+    ids: Any,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
+    """Native int64 IDs (with -1 for nulls) and a mask of the non-null IDs.
+
+    Accepts scalars, sequences with ``None`` for nulls, numpy (also big-endian, as read
+    from FITS) and masked arrays, astropy columns, and pyarrow arrays.
+    """
+    if isinstance(ids, pa.ChunkedArray):
+        ids = ids.combine_chunks()
+    if isinstance(ids, pa.Array):
+        valid = ~np.asarray(ids.is_null().to_numpy(zero_copy_only=False), dtype=bool)
+        vals = pc.cast(ids, pa.int64()).fill_null(-1).to_numpy(zero_copy_only=False)
+        return np.asarray(vals, dtype=np.int64), valid
+    if isinstance(ids, np.ma.MaskedArray):
+        valid = ~np.ma.getmaskarray(ids).reshape(-1)
+        vals = np.asarray(ids.filled(-1)).reshape(-1).astype(np.int64)
+        return vals, valid
+    arr = np.atleast_1d(np.asarray(ids))
+    if arr.dtype.kind == "O":  # e.g., a list with None for nulls
+        return _ids_and_valid(pa.array(arr.tolist(), type=pa.int64()))
+    return arr.reshape(-1).astype(np.int64), np.ones(arr.size, dtype=bool)
+
+
+def align_by_id(
+    tbl: Table | pa.Table, ids: Any, id_column: str = "source_id"
+) -> Table | pa.Table:
+    """The rows of a table in the order of a list of IDs, with empty rows where an ID is
+    missing.
+
+    The result has one row per entry of ``ids``, so it can be stacked horizontally with
+    the table those IDs came from. Rows for IDs that are not in the table, or that are
+    null, are masked (for an astropy table) or null (for a pyarrow table).
+
+    Parameters
+    ----------
+    tbl
+        An :class:`astropy.table.Table` or :class:`pyarrow.Table` with a column of
+        unique, integer IDs. Rows with a null ID are ignored.
+    ids
+        The IDs to look up. May contain nulls: ``None`` in a sequence, masked entries
+        of a masked array or column, or nulls in a pyarrow array. Big-endian integer
+        arrays (as read from FITS files) are fine.
+    id_column
+        The name of the ID column in ``tbl``.
+
+    Returns
+    -------
+    `~astropy.table.Table` or `pyarrow.Table`
+        The aligned rows, of the same type as ``tbl``. For an astropy table, the
+        columns are masked if any ID is not found, and keep their units.
+
+    Raises
+    ------
+    ValueError
+        If the IDs in ``tbl[id_column]`` are not unique.
+    """
+    vals, valid = _ids_and_valid(ids)
+    kvals, kvalid = _ids_and_valid(tbl[id_column])
+    rows = np.flatnonzero(kvalid)
+    rows = rows[np.argsort(kvals[rows], kind="stable")]
+    key = kvals[rows]
+    if np.any(key[1:] == key[:-1]):
+        msg = f"The {id_column!r} column of the table to align has duplicate IDs"
+        raise ValueError(msg)
+
+    if key.size:
+        pos = np.clip(np.searchsorted(key, vals), 0, key.size - 1)
+        hit = valid & (key[pos] == vals)
+        idx = np.where(hit, rows[pos], 0)
+    else:
+        hit = np.zeros(len(vals), dtype=bool)
+        idx = np.zeros(len(vals), dtype=np.int64)
+
+    if isinstance(tbl, pa.Table):
+        # null indices give null rows
+        return tbl.take(pa.array(idx, type=pa.int64(), mask=~hit))
+
+    if len(tbl) == 0:
+        out = Table(meta=tbl.meta)
+        for col in tbl.itercols():
+            out[col.info.name] = MaskedColumn(
+                np.zeros((len(vals), *col.shape[1:]), dtype=col.dtype),
+                mask=True,
+                unit=col.info.unit,
+                description=col.info.description,
+            )
+        return out
+
+    out = tbl[idx]
+    if not hit.all():
+        out = Table(out, masked=True, copy=False)
+        for col in out.itercols():
+            col.mask[~hit] = True
+    return out
+
+
+def take_rows(
+    table: PathLike,
+    source_ids: Any,
+    columns: list[str] | None = None,
+    *,
+    prefix: str = "",
+    workers: int = 8,
+    as_arrow: bool = False,
+    root: PathLike | None = None,
+    release: str = LATEST_RELEASE,
+) -> Table | pa.Table:
+    """Read the rows of a source-level table for a list of source IDs, in that order.
+
+    This is :func:`read_table` followed by :func:`align_by_id`: the result has one row
+    per entry of ``source_ids``, with masked (or null) rows for null IDs and for sources
+    that are not in the table. For example, ``take_rows("gaia_source",
+    match_ids(dr3_ids)["source_id"])`` gives the DR4 rows of a DR3 catalog, row for row.
+
+    Parameters
+    ----------
+    table
+        A table name or path, see :func:`table_dir`. The table must have at most one
+        row per ``source_id`` (e.g., ``gaia_source`` or ``all_source_flags``, but not
+        the epoch tables).
+    source_ids
+        The source IDs, possibly with nulls (see :func:`align_by_id`).
+    columns
+        Columns to read. Defaults to all. ``source_id`` is always included.
+    prefix
+        A prefix for the names of all output columns, e.g., ``"dr4_"``.
+    workers
+        The number of regions read in parallel (threads).
+    as_arrow
+        Return a :class:`pyarrow.Table` instead of an :class:`astropy.table.Table`
+        with units and masked null values.
+    root
+        The root directory, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    release
+        The data release, e.g., ``"DR4"`` (the default).
+
+    Returns
+    -------
+    `~astropy.table.Table` or `pyarrow.Table`
+        One row per input ID.
+
+    Raises
+    ------
+    ValueError
+        If the table has more than one row for a source.
+    """
+    vals, valid = _ids_and_valid(source_ids)
+    tbl = read_table(
+        table,
+        vals[valid],
+        columns=columns,
+        workers=workers,
+        as_arrow=as_arrow,
+        root=root,
+        release=release,
+    )
+    out = align_by_id(tbl, np.ma.MaskedArray(vals, mask=~valid))
+    if not prefix:
+        return out
+    if isinstance(out, pa.Table):
+        return out.rename_columns([prefix + c for c in out.column_names])
+    out.rename_columns(out.colnames, [prefix + c for c in out.colnames])
+    return out
+
+
+# ---- cross-matching releases --------------------------------------------------------
+
+# Release pairs whose cross-match table match_ids() can read from a bulk download
+_LOCAL_MATCHES = {("DR3", "DR4")}
+
+# Columns of the candidate that is kept for each ID
+_MATCH_COLUMNS = [
+    "angular_distance",
+    "magnitude_difference",
+    "proper_motion_propagation",
+    "probable_match",
+]
+
+
+def _count_lookup(
+    ids: npt.NDArray[np.int64], valid: npt.NDArray[np.bool_], values: Any
+) -> npt.NDArray[np.int32]:
+    """How many times each of ``ids`` occurs in ``values`` (0 for invalid IDs)."""
+    uniq, counts = np.unique(np.asarray(values, dtype=np.int64), return_counts=True)
+    if uniq.size == 0:
+        return np.zeros(len(ids), dtype=np.int32)
+    j = np.clip(np.searchsorted(uniq, ids), 0, uniq.size - 1)
+    return np.where(valid & (uniq[j] == ids), counts[j], 0).astype(np.int32)
+
+
+def match_ids(
+    ids: Any,
+    from_release: str = "DR3",
+    to_release: str = "DR4",
+    *,
+    probable_only: bool = True,
+    root: PathLike | None = None,
+    workers: int = 8,
+    as_arrow: bool = False,
+) -> Table | pa.Table:
+    """Match source IDs of one data release to the next, with its neighbourhood table.
+
+    This reads the rows of the ``<from>_neighbourhood`` table of ``to_release`` (e.g.,
+    ``dr3_neighbourhood`` in DR4) for the input IDs from a local bulk download, and
+    keeps at most one candidate per ID: a ``probable_match`` first, then the smallest
+    ``angular_distance``, then the smallest absolute ``magnitude_difference``. Only DR3
+    to DR4 is supported so far.
+
+    Parameters
+    ----------
+    ids
+        Source IDs of ``from_release``, possibly with nulls (see :func:`align_by_id`).
+        Big-endian integer arrays (as read from FITS files) are fine.
+    from_release, to_release
+        The data releases to match from and to. Only ``"DR3"`` to ``"DR4"`` is
+        supported.
+    probable_only
+        If True (the default), only a ``probable_match`` candidate can be the match, so
+        IDs with only non-probable candidates are unmatched. If False, the best
+        candidate is kept even if it is not a probable match.
+    root
+        The root directory of ``to_release``, overriding :func:`set_root` and the
+        ``PYIA_<RELEASE>_ROOT`` environment variable.
+    workers
+        The number of regions read in parallel (threads).
+    as_arrow
+        Return a :class:`pyarrow.Table` instead of an :class:`astropy.table.Table`
+        with units and masked null values.
+
+    Returns
+    -------
+    `~astropy.table.Table` or `pyarrow.Table`
+        One row per input ID, in the input order, with columns:
+
+        - ``dr3_source_id`` (``<from>_source_id``): the input ID.
+        - ``source_id``: the ID in ``to_release``, null or masked if there is no match.
+        - ``angular_distance`` (mas), ``magnitude_difference`` (mag),
+          ``proper_motion_propagation`` and ``probable_match``: of the chosen match,
+          null or masked if there is none.
+        - ``n_candidates``: the number of candidates for this ID, probable or not.
+        - ``n_probable``: the number of ``probable_match`` candidates for this ID.
+        - ``n_dr3_per_dr4`` (``n_<from>_per_<to>``): how many distinct input IDs have
+          the same match (more than 1 means that DR4 merged DR3 sources), or 0 if there
+          is no match.
+
+    Raises
+    ------
+    ValueError
+        If there is no cross-match table for the two releases.
+    NotImplementedError
+        For pairs of releases other than DR3 to DR4.
+
+    Notes
+    -----
+    - The neighbourhood table can have 0, 1, or several candidates per source.
+      ``probable_match`` means a separation of less than 60 mas and a G magnitude
+      difference between -0.25 and 0.35 mag.
+    - ``magnitude_difference`` is the DR4 minus the DR3 G magnitude.
+    - ``dr3_neighbourhood`` links DR3 sources only to DR4 ``gaia_source`` sources, so a
+      DR3 star whose DR4 detection is only in the ``all_source_*`` tables has no row,
+      and no match.
+    - The table is split into regions by the DR4 ``source_id``, but the regions to read
+      are chosen from the DR3 IDs (which encode the HEALPix index the same way). So a
+      DR3 source whose DR4 counterpart is in a neighbouring region (rare, near region
+      edges) comes back unmatched.
+    """
+    src, dst = _check_release(from_release), _check_release(to_release)
+    try:
+        archive_table, from_col, to_col = _neighbourhood_table(src, dst)
+    except KeyError as err:
+        msg = f"No cross-match table from Gaia {src} to {dst}"
+        raise ValueError(msg) from err
+    if (src, dst) not in _LOCAL_MATCHES:
+        supported = ", ".join(f"{a} to {b}" for a, b in sorted(_LOCAL_MATCHES))
+        msg = f"match_ids() can't match Gaia {src} to {dst} yet: only {supported}"
+        raise NotImplementedError(msg)
+
+    vals, valid = _ids_and_valid(ids)
+    cand = read_table(
+        archive_table.split(".")[-1],
+        np.unique(vals[valid]),
+        columns=[from_col, to_col, *_MATCH_COLUMNS],
+        id_column=from_col,
+        workers=workers,
+        as_arrow=True,
+        root=root,
+        release=dst,
+    )
+    cand = cand.select([from_col, to_col, *_MATCH_COLUMNS])
+
+    cid = _ids_and_valid(cand[from_col])[0]
+    prob = np.asarray(
+        cand["probable_match"].fill_null(False).to_numpy(), dtype=bool
+    ).reshape(-1)
+    dist = _float_values(cand["angular_distance"])
+    absdg = np.abs(_float_values(cand["magnitude_difference"]))
+
+    # The best candidate per input ID: probable first, then the closest, then the
+    # smallest |magnitude difference| (NaN sorts last)
+    rows = np.flatnonzero(prob) if probable_only else np.arange(len(cid))
+    order = rows[np.lexsort((absdg[rows], dist[rows], ~prob[rows], cid[rows]))]
+    if order.size:
+        order = order[np.r_[True, cid[order][1:] != cid[order][:-1]]]
+    best = cand.take(pa.array(order, type=pa.int64()))
+
+    # How many distinct input IDs picked each match
+    n_per = f"n_{src.lower()}_per_{dst.lower()}"
+    best_to, best_valid = _ids_and_valid(best[to_col])
+    best = best.append_column(
+        n_per, pa.array(_count_lookup(best_to, best_valid, best_to[best_valid]))
+    )
+
+    out = align_by_id(best, np.ma.MaskedArray(vals, mask=~valid), id_column=from_col)
+    out = out.set_column(0, from_col, pa.array(vals, type=pa.int64(), mask=~valid))
+    n_per_col = out[n_per].fill_null(0)
+    out = out.drop_columns([n_per])
+    out = out.append_column("n_candidates", pa.array(_count_lookup(vals, valid, cid)))
+    out = out.append_column(
+        "n_probable", pa.array(_count_lookup(vals, valid, cid[prob]))
+    )
+    out = out.append_column(n_per, n_per_col)
+    return _finalize(out, cand.schema, as_arrow)
