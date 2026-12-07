@@ -79,6 +79,11 @@ New features
 - Added ``pyia.flags.flag_digits()`` to split digit-chain flag strings (e.g.
   ``flags_gspspec``) into integer arrays for quality cuts.
 
+- Added ``pyia.rv`` for epoch radial velocities: ``epoch_rvs()`` cleans and sorts rows
+  of ``rvs_epoch_parameters_single``, and ``select_rv_epochs()`` selects epochs from
+  the ``rv_invalid_reason`` bitmask with a "hard" (broken epochs only, optionally
+  without outliers) or "dpac_valid" policy. The bits are defined per data release.
+
 Bug fixes
 ---------
 
