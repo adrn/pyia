@@ -30,7 +30,13 @@ environment variable or in Python:
 
 .. code-block:: python
 
-    pyia.io.set_dr4_root("/path/to/gaia/dr4")
+    pyia.io.set_root("/path/to/gaia/dr4")  # or set_root(..., release="DR4")
+
+Roots are set per data release: the environment variable is ``PYIA_<RELEASE>_ROOT``,
+and :func:`pyia.io.set_root` and :func:`pyia.io.get_root` take a ``release`` argument,
+which defaults to the latest release (DR4). So do the functions below that look up a
+table by name or a source's region. ``set_dr4_root()`` and ``get_dr4_root()`` are
+aliases for the DR4 root.
 
 You can then refer to tables by their archive names, which are the snake_case versions
 of the directory names. :func:`pyia.io.list_tables` lists them:
@@ -81,7 +87,7 @@ units, with null values masked, and with the ``source_id`` column always include
     flags = pyia.io.read_table(
         "all_source_flags",
         source_id=source_ids,
-        columns=["has_epoch_photometry", "has_epoch_rv", "has_epoch_astrometry"],
+        columns=["has_epoch_photometry", "has_epoch_rvs", "has_epoch_astrometry"],
     )
 
 Pass ``filters`` to also select rows (see :ref:`dr4-filters`), or ``as_arrow=True`` to get
@@ -92,6 +98,86 @@ This is fast because :mod:`pyia` computes the region of each source from its
 sorted by ``source_id``, so the files that hold the sources are found by bisecting on the
 ``source_id`` ranges stored in the file metadata, and each is read with a short
 ``source_id`` filter. Up to ``workers`` regions (8 by default) are read at once.
+
+
+Cone searches
+-------------
+
+:func:`pyia.io.cone_search` reads the rows of a source-level table within a radius of a
+sky position. Positions and the radius can be numbers in degrees or angular quantities:
+
+.. code-block:: python
+
+    tbl = pyia.io.cone_search(
+        "gaia_source",
+        ra=246.082 * u.deg,
+        dec=-67.857 * u.deg,
+        radius=30 * u.arcsec,
+        columns=["source_id", "parallax", "phot_g_mean_mag"],
+    )
+
+Only the regions that the cone touches are read: :mod:`pyia` finds the level-12 HEALPix
+pixels that overlap the cone (with ``astropy_healpix``), and maps them to regions with
+:func:`pyia.io.region_of`. Within those regions, a box in RA and Dec around the cone is
+used as a row filter, and the rows are then cut on their exact angular separation from
+the center. The ``ra`` and ``dec`` columns are always read; use ``ra_col`` and
+``dec_col`` for tables that name them differently. The positions are compared as they
+are in the table, at its reference epoch (J2017.5 for DR4), without applying proper
+motions. If no rows are in the cone, the result is an empty table. ``filters`` and
+``as_arrow`` work as for :func:`pyia.io.read_table`.
+
+
+Matching DR3 sources to DR4
+---------------------------
+
+DR4 sources have new ``source_id`` values. The DR4 table ``dr3_neighbourhood`` lists DR4
+candidates for each DR3 source, and :func:`pyia.io.match_ids` reads it from the bulk
+download to choose at most one match for each DR3 ``source_id``. The result has one row
+per input ID, in the input order, so it lines up with the catalog the IDs came from:
+
+.. code-block:: python
+
+    dr3_ids = catalog["source_id"]  # e.g., a FITS table of DR3 sources
+    m = pyia.io.match_ids(dr3_ids)  # from_release="DR3", to_release="DR4"
+    m["source_id"]  # DR4 source IDs, masked where there is no match
+
+Only candidates flagged ``probable_match`` (a separation of less than 60 mas and a G
+magnitude difference between −0.25 and 0.35 mag) are used by default. Among them, the
+closest one wins, then the one with the smallest absolute ``magnitude_difference`` (DR4
+minus DR3 G). Pass ``probable_only=False`` to keep the best candidate even when it isn't
+a probable match. The result also has the ``angular_distance`` (mas),
+``magnitude_difference`` and ``proper_motion_propagation`` of the chosen match, the
+number of candidates (``n_candidates``) and of probable ones (``n_probable``) for each
+DR3 source, and ``n_dr3_per_dr4``: the number of input sources with the same DR4 match
+(more than 1 means DR4 merged them).
+
+Some DR3 sources have no match even though DR4 detected them:
+
+* ``dr3_neighbourhood`` only links to sources in DR4 ``gaia_source``. A source that DR4
+  has only in the ``all_source_*`` tables has no candidates.
+* The table is split into regions by DR4 ``source_id``, but the regions to read are
+  chosen from the DR3 IDs. A DR3 source near the edge of a region whose DR4 counterpart
+  is in the neighbouring region comes back unmatched.
+
+:func:`pyia.io.take_rows` then reads the DR4 rows of any table with one row per source,
+aligned with the same rows (masked where there is no match or no row). Combined with
+:func:`astropy.table.hstack`, this puts DR4 columns next to a DR3 catalog:
+
+.. code-block:: python
+
+    from astropy.table import hstack
+
+    dr4 = pyia.io.take_rows(
+        "gaia_source",
+        m["source_id"],
+        columns=["parallax", "parallax_error", "pmra", "pmdec"],
+        prefix="dr4_",
+    )
+    combined = hstack([catalog, dr4])
+
+:func:`pyia.io.align_by_id` does the alignment step for any table you already have,
+either an astropy or a pyarrow table. :func:`pyia.io.arrow_to_astropy` converts a
+pyarrow table to an astropy table, with null values masked.
 
 
 Selecting sources from a large table
@@ -223,8 +309,37 @@ Epoch radial velocities are also returned as time series. Their time column is
     ts = rvs[source_ids[0]]
     ts["radial_velocity"]  # Quantity, km / s
 
-Only some sources have epoch radial velocities: check ``has_epoch_rv`` in
-``all_source_flags``.
+Only sources with G_RVS,ext ≤ 14 have epoch radial velocities: check
+``has_epoch_rvs`` (a class from 0 to 3) in ``all_source_flags``, not ``has_epoch_rv``,
+which is broken in DR4. Epoch radial velocities were computed for classes 2 and 3.
+
+Selecting epochs
+^^^^^^^^^^^^^^^^
+
+:mod:`pyia.rv` cleans and selects epoch radial velocities.
+:func:`~pyia.rv.epoch_rvs` takes rows of ``rvs_epoch_parameters_single`` (an astropy
+or pyarrow table, or a :class:`~pyia.GaiaData`) and returns an astropy table of the
+transits with a finite RV, error and time, sorted by source and time.
+:func:`~pyia.rv.select_rv_epochs` returns a boolean mask from the ``rv_invalid_reason``
+bitmask:
+
+.. code-block:: python
+
+    from pyia import rv
+
+    raw = pyia.read_table("rvs_epoch_parameters_single", source_id=source_ids)
+    tbl = rv.epoch_rvs(raw, valid_only=False)
+    tbl = tbl[rv.select_rv_epochs(tbl["radial_velocity"], tbl["rv_invalid_reason"])]
+
+Most invalidations were set after the epochs were combined (in DR4, only bits 8, 15
+and 62 removed a transit from the combined RV), so ``rv_validity_flag`` is often too
+strict for one star. The default ``policy="hard"`` drops only broken epochs
+(``rv.RV_HARD_BITS``) and keeps the post-processing outliers (bit 9). Keep them for
+binaries with K ≳ tens of km/s, and pass ``drop_outliers=True`` for sources with
+K ≪ σ_RV, such as planet hosts. ``policy="dpac_valid"`` keeps only epochs with
+``rv_invalid_reason == 0``. Pass it the source-level ``all_source_rvs.rv_invalid_reason``
+as ``source_invalid_reason``: bits 1, 13 and 62 were not propagated to the epochs of
+~36.7k potential SB2s.
 
 
 RVS spectra
@@ -327,6 +442,170 @@ To use other CCDs, pass a boolean ``(number of transits, 10)`` array as ``ccd_ma
 drop whole transits, filter the rows first, e.g.
 ``ep[~np.isin(ep["transit_id"], bad_transit_ids)]``.
 
+``min_ccd`` drops transits with fewer usable CCDs, counted after all the other cuts and
+the clipping, and ``add_transit_info=True`` adds the field of view (``fov``) and CCD row
+(``ccd_row``), decoded from ``transit_id``, and the number of CCDs averaged
+(``n_ccd``).
+
+.. note::
+
+    For binaries and other sources with poor single-star fits, ``used_by_agis_al`` keeps
+    some gross CCD outliers, so ``clip_sigma=3`` is recommended. For one source (BH15),
+    a single AF CCD off by +2.4 mas shifted the fitted parallax by about 1.5σ.
+
+The preprocessing of the DR4 non-single-star (NSS) pipeline is: drop the SM; keep the
+CCDs with ``ccd_proc_flags`` 0 or 8192; clip each transit at 3σ (from the MAD); require
+at least 5 CCDs; and average per field-of-view transit. With ``average_transits``:
+
+.. code-block:: python
+
+    ep = pyia.io.read_table(
+        "epoch_astrometry",
+        source_id=source_ids,
+        columns=[
+            "source_id",
+            "transit_id",
+            "obs_time_tcb",
+            "scan_pos_angle",
+            "parallax_factor_al",
+            "centroid_pos_al",
+            "centroid_pos_error_al",
+            "used_by_agis_al",
+            "ccd_proc_flags",
+        ],
+    )
+    nss_mask = np.isin(ep["ccd_proc_flags"], [0, 8192])
+    tr = pyia.GaiaData(ep).average_transits(
+        ccd_mask=nss_mask, clip_sigma=3, min_ccd=5, drop_sm=True, add_transit_info=True
+    )
+
+Parallax bias
+^^^^^^^^^^^^^
+
+The DR4 parallaxes have a bias (zero point), ``tentative_parallax_bias``, to be
+*subtracted* from ``parallax``. It is a column of ``gaia_source`` and
+``all_source_astrometry``, not of the epoch tables. For a single-star model, where the
+along-scan positions are linear in the parallax, you can subtract it from the fitted
+parallax. Whenever the parallax enters the model nonlinearly (e.g., the orbit of an
+astrometric binary, or a distance prior), DPAC recommends correcting each epoch before
+fitting (DPACP-226): ``centroid_pos_al - parallax_factor_al * tentative_parallax_bias``.
+``average_transits`` does this with ``parallax_bias``, which takes the source rows
+(matched on ``source_id``), the name of a column, or a value or array per row:
+
+.. code-block:: python
+
+    gs = pyia.io.read_table(
+        "gaia_source",
+        source_id=source_ids,
+        columns=["source_id", "tentative_parallax_bias"],
+    )
+    tr = pyia.GaiaData(ep).average_transits(drop_sm=True, parallax_bias=gs)
+
+The bias column of each data release is in ``pyia.epoch.PARALLAX_BIAS_COLUMN``.
+
+CCD-level tools
+^^^^^^^^^^^^^^^
+
+:mod:`pyia.epoch` works on the individual CCDs of ``epoch_astrometry`` rows (a
+``pyarrow.Table``, an astropy ``Table`` from :func:`~pyia.io.read_table`, or a
+`~pyia.GaiaData`). The number of CCDs is taken from the data:
+
+.. code-block:: python
+
+    from pyia import epoch
+
+    arr = epoch.ccd_arrays(ep, ["centroid_pos_al", "ccd_proc_flags"])  # (n, 10) arrays
+    r = epoch.within_transit_residuals(ep)  # AF CCDs minus the transit's weighted mean
+    r["z"]  # normalized residuals, N(0, 1) if the errors are right
+    m = epoch.transit_matrix(ep)  # (n, 10) residuals from a reference, for stacking
+    long = epoch.explode_ccd(ep, drop_sm=True)  # one row per CCD, as a dict of arrays
+
+:func:`~pyia.epoch.transit_reference` computes the per-transit reference position
+from ``(n, 10)`` arrays, and :func:`~pyia.epoch.list_to_2d` pads a pyarrow list column
+into a 2-D array.
+
+
+Non-single-star solutions
+-------------------------
+
+:mod:`pyia.nss` knows the parameter order of each NSS ``solution_type``
+(``pyia.nss.NSS_PARAMETERS``, keyed by release), so it can turn the ``correlations``
+column of the NSS tables into covariance matrices:
+
+.. code-block:: python
+
+    from pyia import nss
+
+    orb = pyia.io.read_table("nss_two_body_orbit", source_id=source_ids)
+    names, fitted, values, errors, cov = nss.nss_covariance(orb[0])
+    # or, for many rows of the same solution_type, arrays with a leading row axis:
+    res = nss.nss_covariances(orb[orb["solution_type"] == "Orbital"])
+
+Rows and columns of parameters that were not fitted (from ``bit_index``) are NaN. The
+``OrbitalAlternative*`` types list both the Thiele-Innes and the Campbell elements, so
+their covariance matrices are singular. ``solution_id`` is a processing-version id, not
+a key: identify a solution by its ``source_id``, ``solution_type`` and table (main or
+``_supp``).
+
+``nss_epoch_flags`` says which transits and CCDs the NSS processing used.
+:func:`pyia.nss.nss_ccd_mask` aligns them with the ``epoch_astrometry`` rows, so the
+transits can be averaged over the same CCDs:
+
+.. code-block:: python
+
+    flags = pyia.io.read_table("nss_epoch_flags", source_id=[source_id])
+    flags = flags[flags["solution_type"] == "Orbital"]  # one solution
+    ep = pyia.io.read_table("epoch_astrometry", source_id=[source_id], columns=[...])
+
+    mask = nss.nss_ccd_mask(flags, ep["transit_id"])  # (number of transits, 10)
+    tr = pyia.GaiaData(ep).average_transits(ccd_mask=mask)
+
+Transits that NSS didn't use have all-``False`` mask rows, so they are dropped.
+:func:`~pyia.nss.nss_ccd_mask` returns `None` for solutions whose model doesn't use the
+astrometry (``SB*``, ``Trend*``, ``Pulsation*``, ``Eclipsing*``): for these,
+``nss_epoch_flags`` only has rows with ``al_used = False`` (for SB1 and SB2, for the RVS
+transits), which doesn't mean that NSS rejected the astrometry. Solutions in the
+``_supp`` tables have no rows in ``nss_epoch_flags``.
+
+
+Decoding ids, correlation vectors and flags
+-------------------------------------------
+
+Three small modules work on plain arrays of column values, for any data release.
+
+:mod:`pyia.ids` decodes the bit fields of ``source_id`` and ``transit_id`` values:
+
+.. code-block:: python
+
+    from pyia import ids
+
+    ids.healpix_id_string(5821466159821506816)  # 'A012110000110', in region A0121
+    ids.pipeline_of(source_ids)  # "IDU", "SEAPipe" or "SIF-CF" for each source
+    t = ids.decode_transit_id(ep["transit_id"])
+    t["fov"], t["ccd_row"]
+
+Locate files with the HEALPix index encoded in ``source_id``, not with the
+gaia_source ``healpix_id`` column, which differs for about 0.5% of rows.
+
+:mod:`pyia.linalg` unpacks correlation vectors (stored as the strict upper triangle in
+column-major order) into matrices, for one source or a stack of them:
+
+.. code-block:: python
+
+    from pyia.linalg import cov_from_corr_vector
+
+    cov = cov_from_corr_vector(errors, corr)  # (N, n) and (N, n(n-1)/2) -> (N, n, n)
+
+:func:`pyia.flags.flag_digits` splits digit-chain flag strings into an integer array,
+so quality cuts are array comparisons, e.g. "the first 12 characters of
+``flags_gspspec`` are all 0":
+
+.. code-block:: python
+
+    from pyia.flags import flag_digits
+
+    good = (flag_digits(g.flags_gspspec, 12) == 0).all(axis=1)
+
 
 Passes over whole tables
 ------------------------
@@ -352,8 +631,8 @@ radial velocities:
         flags = pyia.io.read_region(
             "all_source_flags",
             region,
-            columns=["source_id", "has_epoch_rv"],
-            filters=[("has_epoch_rv", "==", True)],
+            columns=["source_id", "has_epoch_rvs"],
+            filters=[("has_epoch_rvs", ">=", 2)],
             as_arrow=True,
         )
         parts.append(src.join(flags, "source_id", join_type="inner"))

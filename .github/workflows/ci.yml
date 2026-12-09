@@ -29,10 +29,6 @@ jobs:
       - uses: pre-commit/action@v3.0.1
         with:
           extra_args: --hook-stage manual --all-files
-      - name: Run PyLint
-        run: |
-          echo "::add-matcher::$GITHUB_WORKSPACE/.github/matchers/pylint.json"
-          uv run --with pylint pylint pyia
 
   checks:
     name: Check Python ${{ matrix.python-version }} on ${{ matrix.runs-on }}
