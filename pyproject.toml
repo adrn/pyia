@@ -60,7 +60,6 @@ dev = [
   {include-group = "test"},
   {include-group = "docs"},
   "mypy",
-  "pylint",
 ]
 
 [project.urls]
@@ -169,20 +168,3 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["T20"]
-
-
-[tool.pylint]
-py-version = "3.12"
-ignore-paths = [".*/_version.py"]
-ignored-classes = ["astropy.units"]
-reports.output-format = "colorized"
-similarities.ignore-imports = "yes"
-messages_control.disable = [
-  "W",
-  "C",
-  "design",
-  "fixme",
-  "line-too-long",
-  "missing-module-docstring",
-  "wrong-import-position",
-]

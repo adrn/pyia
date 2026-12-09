@@ -839,7 +839,7 @@ class GaiaData:
              The E(B-V) reddening values.
         """
         if dustmaps_cls is None:
-            from dustmaps.sfd import SFDQuery  # pylint: disable=import-error
+            from dustmaps.sfd import SFDQuery
 
             dustmaps_cls = SFDQuery
 
